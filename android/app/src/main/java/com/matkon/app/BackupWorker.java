@@ -40,7 +40,8 @@ import java.util.concurrent.TimeUnit;
 
 /** The daily backup to the user's own Google Drive. Runs in the background, a few checks a day. */
 public class BackupWorker extends Worker {
-    private static final String[] FIELDS = {"title", "source", "link", "yield", "notes", "categories", "sections", "shareId", "baseHash"};
+    private static final String[] FIELDS = {"title", "source", "link", "yield", "notes", "categories", "sections",
+            "timeNet", "timeTotal", "difficulty", "effort", "serve", "tools", "shareId", "baseHash"};
 
     public BackupWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
@@ -95,7 +96,8 @@ public class BackupWorker extends Worker {
             List<DocumentSnapshot> docs = Tasks.await(home.collection("recipes").get(Source.SERVER), 120, TimeUnit.SECONDS).getDocuments();
             if (docs.isEmpty()) return Result.success();
             DocumentReference settings = home.collection("meta").document("settings");
-            Object categories = Tasks.await(settings.get(Source.SERVER), 60, TimeUnit.SECONDS).get("categories");
+            DocumentSnapshot choices = Tasks.await(settings.get(Source.SERVER), 60, TimeUnit.SECONDS);
+            Object categories = choices.get("categories");
 
             JSONArray recipes = new JSONArray();
             for (DocumentSnapshot d : docs) {
@@ -107,6 +109,9 @@ public class BackupWorker extends Worker {
             }
             JSONObject data = new JSONObject().put("app", "Matkon").put("format", 1)
                     .put("categories", categories == null ? new JSONArray() : toJson(categories)).put("recipes", recipes);
+            for (String f : new String[]{"groups", "products"}) {
+                if (choices.get(f) != null) data.put(f, toJson(choices.get(f)));
+            }
             int hash = data.toString().hashCode();
 
             Map<String, Object> drive = new HashMap<>();

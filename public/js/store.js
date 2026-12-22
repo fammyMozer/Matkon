@@ -7,8 +7,9 @@ import {
   collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where,
   onSnapshot, writeBatch, serverTimestamp, arrayUnion, arrayRemove, increment
 } from './vendor/firebase.js';
-import { firebaseConfig, OWNER_EMAIL, DEFAULT_CATEGORIES } from './config.js';
-import { searchText, sortHe, safeLink } from './text.js';
+import { firebaseConfig, OWNER_EMAIL, DEFAULT_CATEGORIES, DEFAULT_TOOLS, GROUPS } from './config.js';
+import { searchText, sortHe, safeLink, DETAILS } from './text.js';
+import { buildGlossary } from './products.js';
 import { listBackups, readBackup, writeBackup } from './drive.js';
 import { isApp, app as phone, ask } from './native.js';
 
@@ -63,12 +64,15 @@ async function settle(p) {
   return Promise.race([p, wait(12000).then(() => { throw new Error('offline'); })]);
 }
 
+function blankSettings() { return { categories: [...DEFAULT_CATEGORIES], groups: {}, products: {}, theme: null, drive: null }; }
+
 export const state = {
   user: null,          // Firebase user
   email: '',
   role: null,          // 'owner' | 'admin' | 'user' | null (no access)
   recipes: new Map(),  // id -> recipe
-  settings: { categories: [...DEFAULT_CATEGORIES], theme: null, drive: null },
+  settings: blankSettings(),
+  glossary: buildGlossary(),
   allowed: [],         // [{email, role, name}] for admins
   profile: { name: '' },
   inbox: [],           // items shared with me, waiting for an answer
@@ -119,7 +123,8 @@ export function watchAuth(cb) {
     state.email = user ? (user.email || '').toLowerCase() : '';
     state.role = null;
     state.recipes = new Map();
-    state.settings = { categories: [...DEFAULT_CATEGORIES], theme: null, drive: null };
+    state.settings = blankSettings();
+    state.glossary = buildGlossary();
     state.settingsReady = false;
     state.inbox = [];
     state.allowed = [];
@@ -185,10 +190,13 @@ function startData() {
   unsubs.push(onSnapshot(settingsRef(), snap => {
     const d = snap.exists() ? snap.data() : {};
     state.settings = {
-      categories: Array.isArray(d.categories) ? d.categories : [...DEFAULT_CATEGORIES],
+      categories: withNewCategories(d),
+      groups: d.groups || {},
+      products: d.products || {},
       theme: d.theme || null,
       drive: d.drive || null
     };
+    state.glossary = buildGlossary(state.settings.products);
     state.settingsReady = true;
     emit('settings');
   }, err => console.error(err)));
@@ -212,6 +220,12 @@ function startData() {
   }
 }
 
+// Lists saved before 1.5.0 do not know "ללא גלוטן" yet. Once a list is saved again, it is taken as it is.
+function withNewCategories(d) {
+  if (!Array.isArray(d.categories)) return [...DEFAULT_CATEGORIES];
+  return d.catVersion >= 2 || d.categories.includes('ללא גלוטן') ? d.categories : [...d.categories, 'ללא גלוטן'];
+}
+
 // ---------- recipes ----------
 
 export function sortedRecipes() {
@@ -224,6 +238,8 @@ function cleanRecipe(r) {
     source: (r.source || '').trim(),
     link: safeLink(r.link) || '',
     yield: (r.yield || '').trim(),
+    ...Object.fromEntries(DETAILS.map(d => [d.key, String(r[d.key] || '').trim()])),
+    tools: [...new Set((r.tools || []).map(x => String(x).trim()).filter(Boolean))],
     notes: (r.notes || '').trim(),
     categories: [...new Set(r.categories || [])],
     sections: (r.sections || []).map(s => ({
@@ -239,8 +255,13 @@ function cleanRecipe(r) {
 // The part of a recipe that is shared. Categories and notes stay personal.
 export function contentOf(r) {
   const c = cleanRecipe(r);
-  return { title: c.title, source: c.source, link: c.link, yield: c.yield, sections: c.sections };
+  const out = { title: c.title, source: c.source, link: c.link, yield: c.yield, sections: c.sections };
+  // Only what is filled in, so recipes shared before these fields existed still count as unchanged.
+  DETAILS.forEach(d => { if (c[d.key]) out[d.key] = c[d.key]; });
+  if (c.tools.length) out.tools = c.tools;
+  return out;
 }
+const NO_DETAILS = { ...Object.fromEntries(DETAILS.map(d => [d.key, ''])), tools: [] };
 export function contentHash(content) {
   const s = JSON.stringify(content);
   let h = 5381;
@@ -357,7 +378,7 @@ export async function acceptItem(item) {
     const local = byShare(item.shareId);
     if (local && item.type === 'update') {
       await updateDoc(doc(db, 'users', state.user.uid, 'recipes', local.id), {
-        ...item.content, baseHash: contentHash(item.content), updatedAt: serverTimestamp()
+        ...NO_DETAILS, ...item.content, baseHash: contentHash(item.content), updatedAt: serverTimestamp()
       });
     } else if (!local) {
       await addCategories(item.categories);
@@ -462,7 +483,7 @@ function backupData() {
   const recipes = [...state.recipes.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(r => ({
     id: r.id, ...cleanRecipe(r), ...(r.shareId ? { shareId: r.shareId, baseHash: r.baseHash || '' } : {})
   }));
-  return { app: 'Matkon', format: 1, categories: state.settings.categories, recipes };
+  return { app: 'Matkon', format: 1, categories: state.settings.categories, groups: state.settings.groups, products: state.settings.products, recipes };
 }
 const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
 
@@ -490,13 +511,18 @@ export async function openBackup(id) {
   const missing = [], different = [];
   data.recipes.forEach(b => {
     const now = state.recipes.get(b.id) || (b.shareId && byShare(b.shareId));
-    if (!now) missing.push(b);
-    else if (JSON.stringify(cleanRecipe(now)) !== JSON.stringify(cleanRecipe(b))) different.push({ ...b, id: now.id });
+    if (!now) { missing.push(b); return; }
+    // A field that the backup does not know is not a difference, and restoring must not empty it.
+    const kept = Object.keys(NO_DETAILS).filter(k => b[k] === undefined && now[k] !== undefined);
+    b = { ...b, ...Object.fromEntries(kept.map(k => [k, now[k]])) };
+    if (JSON.stringify(cleanRecipe(now)) !== JSON.stringify(cleanRecipe(b))) different.push({ ...b, id: now.id });
   });
-  return { categories: data.categories || [], missing, different };
+  return { categories: data.categories || [], groups: data.groups || {}, products: data.products || {}, missing, different };
 }
 // Recipes that are not in the backup are never touched.
-export async function restoreRecipes(list, categories) {
+export async function restoreRecipes(list, { categories, groups, products }) {
+  // The choices made since then win over those in the backup.
+  await setDoc(settingsRef(), { groups: { ...groups, ...state.settings.groups }, products: { ...products, ...state.settings.products } }, { merge: true });
   await addCategories([...new Set([...categories, ...list.flatMap(r => r.categories || [])])]);
   for (let i = 0; i < list.length; i += 200) {
     const batch = writeBatch(db);
@@ -512,8 +538,24 @@ export async function restoreRecipes(list, categories) {
 
 // ---------- categories ----------
 
-export function saveCategories(list) {
-  return setDoc(settingsRef(), { categories: list }, { merge: true });
+export function saveCategories(list, groups = {}) {
+  return settle(setDoc(settingsRef(), { categories: list, catVersion: 2, groups }, { merge: true }));
+}
+export const groupOf = c => {
+  const id = state.settings.groups[c];
+  return (GROUPS.find(g => g.id === id) || GROUPS.find(g => g.defaults.includes(c)) || GROUPS.find(g => !g.any)).id;
+};
+
+// ---------- tools and the product glossary ----------
+
+export function knownTools() {
+  const count = new Map(DEFAULT_TOOLS.map(t => [t, 0]));
+  state.recipes.forEach(r => (r.tools || []).forEach(t => count.set(t, (count.get(t) || 0) + 1)));
+  return [...count].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+}
+// value: {names, of}, or {off: true} for a product that was removed.
+export function saveProduct(name, value) {
+  return settle(setDoc(settingsRef(), { products: { [name]: { names: [], of: '', off: false, ...value } } }, { merge: true }));
 }
 
 async function updateRecipesInBatches(changes) {
@@ -527,7 +569,7 @@ async function updateRecipesInBatches(changes) {
 
 export async function renameCategory(oldName, newName) {
   const list = state.settings.categories.map(c => (c === oldName ? newName : c));
-  await saveCategories([...new Set(list)]);
+  await saveCategories([...new Set(list)], { [newName]: groupOf(state.settings.categories.includes(newName) ? newName : oldName) });
   const changes = [];
   state.recipes.forEach(r => {
     if ((r.categories || []).includes(oldName)) {

@@ -2,20 +2,16 @@ package com.matkon.app;
 
 import android.app.AlarmManager;
 import android.app.Notification;
-import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.media.AudioAttributes;
-import android.media.RingtoneManager;
 
 /** Cooking timers that ring even when the app is closed. */
 public class TimerReceiver extends BroadcastReceiver {
     private static final String RING = "com.matkon.app.RING";
     private static final String STOP = "com.matkon.app.STOP";
-    private static final String CHANNEL = "timers";
 
     private static PendingIntent open(Context ctx) {
         return PendingIntent.getActivity(ctx, 0,
@@ -47,18 +43,9 @@ public class TimerReceiver extends BroadcastReceiver {
         }
         if (!RING.equals(intent.getAction()) || MainActivity.visible) return;
 
-        NotificationChannel channel = new NotificationChannel(CHANNEL, "טיימר", NotificationManager.IMPORTANCE_HIGH);
-        channel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
-        channel.enableVibration(true);
-        channel.setVibrationPattern(new long[]{0, 400, 200, 400});
-        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        nm.createNotificationChannel(channel);
-
         String label = intent.getStringExtra("label");
         PendingIntent stop = action(ctx, STOP, id, "");
-        Notification n = new Notification.Builder(ctx, CHANNEL)
+        Notification n = new Notification.Builder(ctx, TimerSound.channel(ctx))
                 .setSmallIcon(R.drawable.ic_stat_timer)
                 .setContentTitle("⏰ הזמן עבר")
                 .setContentText(label == null || label.isEmpty() ? "הטיימר הסתיים" : label)

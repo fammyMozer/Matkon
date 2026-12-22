@@ -35,6 +35,10 @@ export async function setAutoBackup(v) { await ask('autoBackup', { on: v }); app
 export const keepScreenOn = v => tell('keepAwake', { on: v });
 export const setBars = (color, dark) => tell('bars', { color, dark });
 export const setAlarm = t => tell('timerSet', { timer: t.nid, end: Math.round(t.end), label: t.label || '' });
+// The timer sound chosen on this phone. Apps before 1.5.0 do not have it.
+export const hasSound = () => isApp && typeof app.sound === 'string';
+export const ringStart = () => tell('ringStart');
+export const ringStop = () => tell('ringStop');
 export const cancelAlarm = t => tell('timerCancel', { timer: t.nid });
 
 // The phone's dictation, with the same shape as the browser's SpeechRecognition.

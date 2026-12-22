@@ -1,6 +1,6 @@
-import { VERSION, ANDROID_VERSION, APK_URL, OWNER_EMAIL, APP_URL, INSTALL_URL, EMAILJS } from './config.js';
+import { VERSION, ANDROID_VERSION, APK_URL, OWNER_EMAIL, APP_URL, INSTALL_URL, EMAILJS, GROUPS } from './config.js';
 import {
-  isApp, isAndroidBrowser, app as phone, ready as phoneReady, ask, setAutoBackup, keepScreenOn, setBars, setAlarm, cancelAlarm, Recognition
+  isApp, isAndroidBrowser, app as phone, ready as phoneReady, ask, setAutoBackup, keepScreenOn, setBars, setAlarm, cancelAlarm, Recognition, hasSound, ringStart, ringStop
 } from './native.js';
 import {
   state, onChange, login, logout, watchAuth, isAdmin, sortedRecipes, saveRecipe,
@@ -8,9 +8,11 @@ import {
   updateAllowed, removeAllowed, saveMyName, saveTheme,
   shareRecipe, shareAll, acceptItem, declineItem, appUsers, isAppUser, isChangedLocally, contentOf,
   deviceCopy, setDeviceCopy, TRASH_DAYS, watchTrash, restoreFromTrash, deleteForever,
-  backupDue, backupNow, driveBackups, openBackup, restoreRecipes
+  backupDue, backupNow, driveBackups, openBackup, restoreRecipes,
+  groupOf, knownTools, saveProduct
 } from './store.js';
-import { esc, ingredientHtml, matches, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, recipesToText } from './text.js';
+import { esc, ingredientHtml, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, recipesToText, DETAILS, detailLines, splitTools } from './text.js';
+import { parseQuery, partMatches, splitNames, DEFAULT_PRODUCTS } from './products.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -216,10 +218,15 @@ function recipeAsText(r) {
   const lines = [r.title];
   if (r.source) lines.push(r.source);
   if (r.yield) lines.push(`כמות: ${r.yield}`);
-  (r.sections || []).forEach(s => {
+  lines.push(...detailLines(r));
+  const lastIng = (r.sections || []).findLastIndex(s => (s.ingredients || []).length);
+  const tools = (r.tools || []).length ? `צריך עוד: ${r.tools.join(', ')}` : '';
+  if (tools && lastIng < 0) lines.push(tools);
+  (r.sections || []).forEach((s, si) => {
     lines.push('');
     if (s.title) lines.push(`${s.title}:`);
     if ((s.ingredients || []).length) { if (!s.title) lines.push('מצרכים:'); s.ingredients.forEach(x => lines.push(`- ${x}`)); }
+    if (tools && si === lastIng) lines.push('', tools);
     if ((s.steps || []).length) { lines.push(''); if (!s.title || s.ingredients?.length) lines.push('אופן ההכנה:'); s.steps.forEach((x, i) => lines.push(`${i + 1}. ${x}`)); }
   });
   if (r.link) { lines.push(''); lines.push(`מקור: ${r.link}`); }
@@ -286,7 +293,7 @@ async function openShare(r) {
 
 function changesHtml(oldC, newC) {
   const rows = [];
-  const lines = c => (c.sections || []).flatMap(s => [...(s.title ? [`[${s.title}]`] : []), ...s.ingredients, ...s.steps]);
+  const lines = c => [...detailLines(c), ...((c.tools || []).length ? [`צריך עוד: ${c.tools.join(', ')}`] : []), ...(c.sections || []).flatMap(s => [...(s.title ? [`[${s.title}]`] : []), ...s.ingredients, ...s.steps])];
   if ((oldC.title || '') !== (newC.title || '')) rows.push(`<li class="del">${esc(oldC.title)}</li><li class="add">${esc(newC.title)}</li>`);
   ['source', 'yield', 'link'].forEach(k => { if ((oldC[k] || '') !== (newC[k] || '')) rows.push(`${oldC[k] ? `<li class="del">${esc(oldC[k])}</li>` : ''}${newC[k] ? `<li class="add">${esc(newC[k])}</li>` : ''}`); });
   const a = lines(oldC), b = lines(newC);
@@ -441,12 +448,12 @@ function beep() {
 }
 // quiet: the phone already rang for it while the app was closed.
 function ring(t, quiet) {
-  if (!quiet) beep();
-  if (!quiet && !alarmLoop) alarmLoop = setInterval(beep, 1500);
+  if (!quiet && hasSound()) ringStart();
+  else if (!quiet) { beep(); if (!alarmLoop) alarmLoop = setInterval(beep, 1500); }
   modal({ title: '⏰ הזמן עבר', text: `הטיימר של ${minutesLabel(Math.round(t.total / 60000 * 100) / 100)}${t.label ? ` (${t.label})` : ''} הסתיים.`, buttons: [{ label: 'עצירה', value: true, kind: 'primary' }] })
     .then(() => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); if (!timers.some(x => x.done)) silence(); drawTimers(); });
 }
-function silence() { if (alarmLoop) { clearInterval(alarmLoop); alarmLoop = null; } }
+function silence() { if (hasSound()) ringStop(); if (alarmLoop) { clearInterval(alarmLoop); alarmLoop = null; } }
 
 // ---------- router ----------
 
@@ -500,6 +507,7 @@ function route() {
   if (a === 'add' && b === 'paste') return renderPaste(false);
   if (a === 'add' && b === 'voice') return renderPaste(true);
   if (a === 'categories') return renderCategories();
+  if (a === 'products') return renderProducts();
   if (a === 'users' && isAdmin()) return renderUsers();
   if (a === 'settings') return renderSettings();
   if (a === 'inbox') return renderInbox();
@@ -597,16 +605,31 @@ function renderNoAccess() {
 
 // ---------- home: search and browse ----------
 
+const stored = (k, d) => { try { return JSON.parse(sessionStorage.getItem(k)) ?? d; } catch { return d; } };
 const home = {
   q: sessionStorage.getItem('q') || '',
   partial: sessionStorage.getItem('partial') === '1',
-  cat: sessionStorage.getItem('cat') || ''
+  sel: stored('sel', {}),      // group id -> chosen values
+  open: localStorage.getItem('filterOpen') !== '0'
 };
 function saveHome() {
   sessionStorage.setItem('q', home.q);
   sessionStorage.setItem('partial', home.partial ? '1' : '');
-  sessionStorage.setItem('cat', home.cat);
+  sessionStorage.setItem('sel', JSON.stringify(home.sel));
 }
+
+// The filter rows: the category groups, and how the dish is served.
+const SERVE = DETAILS.find(d => d.key === 'serve');
+function filterGroups() {
+  const groups = GROUPS.map(g => ({ ...g, items: state.settings.categories.filter(c => groupOf(c) === g.id), of: r => r.categories || [] }));
+  groups.push({ id: 'serve', label: 'הגשה', any: true, items: SERVE.options, of: r => (r.serve ? [r.serve] : []) });
+  return groups;
+}
+const chosen = g => (home.sel[g.id] || []).filter(x => g.items.includes(x));
+const fits = (r, g) => {
+  const want = chosen(g), has = g.of(r);
+  return !want.length || (g.any ? want.some(x => has.includes(x)) : want.every(x => has.includes(x)));
+};
 
 function renderHome() {
   shell({
@@ -618,25 +641,38 @@ function renderHome() {
       <div id="backup-bar"></div>
       <div class="search-box">
         <span class="search-icon">${ICON.search}</span>
-        <input id="q" type="search" placeholder="חיפוש לפי שם או רכיב" value="${esc(home.q)}" autocomplete="off">
+        <input id="q" type="search" placeholder="שם, או רכיבים עם פסיקים" aria-label="חיפוש לפי שם או רכיבים" value="${esc(home.q)}" autocomplete="off">
       </div>
-      <label class="check-line"><input type="checkbox" id="partial" ${home.partial ? 'checked' : ''}> מצא גם חלק ממילה</label>
-      <div id="cats" class="chips scroll"></div>
+      <div class="search-opts">
+        <label class="check-line"><input type="checkbox" id="partial" ${home.partial ? 'checked' : ''}> מצא גם חלק ממילה</label>
+        <button class="btn small" id="toggle-filter"></button>
+      </div>
+      <div id="cats"></div>
       <div id="recent"></div>
       <div id="list"></div>`
   });
   const q = $('#q');
   q.addEventListener('input', () => { home.q = q.value; saveHome(); drawHomeList(); });
   $('#partial').addEventListener('change', e => { home.partial = e.target.checked; saveHome(); drawHomeList(); });
+  $('#toggle-filter').onclick = () => {
+    home.open = !home.open;
+    try { localStorage.setItem('filterOpen', home.open ? '1' : '0'); } catch { /* ignore */ }
+    drawHomeList();
+  };
+  const toggle = (group, v) => {
+    const now = home.sel[group] || [];
+    home.sel[group] = now.includes(v) ? now.filter(x => x !== v) : [...now, v];
+    saveHome();
+    drawHomeList();
+  };
   $('#list').addEventListener('click', e => {
-    if (e.target.closest('[data-clear-cat]')) { home.cat = ''; saveHome(); drawHomeList(); }
+    if (e.target.closest('[data-clear-all]')) { home.sel = {}; saveHome(); drawHomeList(); }
+    const u = e.target.closest('[data-unsel]');
+    if (u) toggle(u.dataset.group, u.dataset.unsel);
   });
   $('#cats').addEventListener('click', e => {
     const c = e.target.closest('[data-cat]');
-    if (!c) return;
-    home.cat = home.cat === c.dataset.cat ? '' : c.dataset.cat;
-    saveHome();
-    drawHomeList();
+    if (c) toggle(c.dataset.group, c.dataset.cat);
   });
   drawHomeList();
 }
@@ -693,20 +729,34 @@ function drawHomeList() {
   const listEl = $('#list');
   if (!listEl) return;
   const all = sortedRecipes();
-  const counts = {};
-  all.forEach(r => (r.categories || []).forEach(c => { counts[c] = (counts[c] || 0) + 1; }));
-  const catOrder = home.cat && state.settings.categories.includes(home.cat)
-    ? [home.cat, ...state.settings.categories.filter(c => c !== home.cat)] : state.settings.categories;
-  if (home.cat && !state.settings.categories.includes(home.cat)) { home.cat = ''; saveHome(); }
-  $('#cats').innerHTML = catOrder.map(c => `
-    <button class="chip ${home.cat === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)} <span class="count">${counts[c] || 0}</span></button>`).join('');
+  const groups = filterGroups();
+  const query = parseQuery(state.glossary, home.q);
+  const hits = r => query.parts.filter(p => partMatches(state.glossary, r, p, home.partial));
+  const textOk = new Map(all.map(r => [r, hits(r)]));
+  const full = all.filter(r => textOk.get(r).length === query.parts.length);
+  const active = groups.flatMap(g => chosen(g).map(v => ({ g, v })));
 
-  const searching = home.q.trim() || home.cat;
+  // The number on a chip: how many recipes of that kind fit everything else that is chosen.
+  const scroll = Object.fromEntries($$('#cats [data-row]').map(x => [x.dataset.row, x.scrollLeft]));
+  $('#toggle-filter').textContent = home.open ? 'הסתרת הסינון' : 'סינון';
+  $('#toggle-filter').setAttribute('aria-expanded', home.open);
+  $('#cats').innerHTML = !home.open ? '' : groups.map(g => {
+    const pool = full.filter(r => groups.every(x => (x === g && g.any) || fits(r, x)));
+    if (g.id === 'serve' && !all.some(r => r.serve)) return '';
+    if (!g.items.length) return '';
+    return `<div class="filter-row"><span class="filter-label">${esc(g.label)}</span><div class="chips scroll" data-row="${g.id}">${g.items.map(c => {
+      const n = pool.filter(r => g.of(r).includes(c)).length, on = chosen(g).includes(c);
+      return `<button class="chip ${on ? 'on' : n ? '' : 'none'}" aria-pressed="${on}" data-group="${g.id}" data-cat="${esc(c)}">${esc(c)} <span class="count">${n}</span></button>`;
+    }).join('')}</div></div>`;
+  }).join('');
+  $$('#cats [data-row]').forEach(x => { x.scrollLeft = scroll[x.dataset.row] || 0; });
+
+  const searching = home.q.trim() || active.length;
   const recentEl = $('#recent');
   const recent = getRecent().map(id => state.recipes.get(id)).filter(Boolean);
   recentEl.innerHTML = !searching && recent.length ? `
     <h2 class="section-title">נפתחו לאחרונה</h2>
-    <ul class="names">${recent.map(nameItem).join('')}</ul>
+    <ul class="names">${recent.map(r => nameItem(r)).join('')}</ul>
     <h2 class="section-title">כל המתכונים</h2>` : '';
 
   if (state.loadError) {
@@ -721,15 +771,26 @@ function drawHomeList() {
       <button class="btn primary" data-go="#/add">הוספת מתכון</button></div>`;
     return;
   }
-  const found = all.filter(r =>
-    (!home.cat || (r.categories || []).includes(home.cat)) && matches(r._search, home.q, home.partial));
-  const filterBar = home.cat
-    ? `<div class="filter-bar"><span>מסונן לפי: <b>${esc(home.cat)}</b></span><button class="btn small" data-clear-cat>✕ ביטול הסינון</button></div>` : '';
+  const inFilter = r => groups.every(g => fits(r, g));
+  const found = full.filter(inFilter);
+  const filterBar = active.length
+    ? `<div class="filter-bar"><span>מסונן לפי:</span>${active.map(({ g, v }) => `<button class="chip on" data-group="${g.id}" data-unsel="${esc(v)}" aria-label="ביטול ${esc(v)}">${esc(v)} ✕</button>`).join('')}<button class="btn small" data-clear-all>ניקוי הכול</button></div>` : '';
+  const list = rows => `<ul class="names">${rows}</ul>`;
+  const nothing = '<p class="empty muted">לא נמצאו מתכונים.</p>';
+  if (query.list) {
+    // Several ingredients: first the recipes that have them all, then those that miss some.
+    const missing = r => query.parts.filter(p => !textOk.get(r).includes(p));
+    const least = Math.ceil(query.parts.length / 2);
+    const some = all.filter(r => inFilter(r) && textOk.get(r).length < query.parts.length && textOk.get(r).length >= least)
+      .sort((a, b) => missing(a).length - missing(b).length);
+    listEl.innerHTML = filterBar
+      + `<h2 class="section-title">יש בהם הכול (<bdi>${found.length}</bdi>)</h2>${found.length ? list(found.map(r => nameItem(r)).join('')) : '<p class="muted small">אין מתכון עם כל הרכיבים האלה.</p>'}`
+      + (some.length ? `<h2 class="section-title">יש בהם חלק (<bdi>${some.length}</bdi>)</h2>${list(some.map(r => nameItem(r, `חסר: ${missing(r).map(p => p.label).join(', ')}`)).join(''))}` : '');
+    return;
+  }
   listEl.innerHTML = filterBar + (found.length
-    ? `${searching ? `<p class="muted small">נמצאו <bdi>${found.length}</bdi> מתכונים</p>` : ''}<ul class="names">${found.map(nameItem).join('')}</ul>`
-    : `<p class="empty muted">לא נמצאו מתכונים${home.cat ? ` בקטגוריה "${esc(home.cat)}"` : ''}.</p>`);
-  const cats = $('#cats');
-  if (home.cat) cats.scrollLeft = 0;
+    ? `${searching ? `<p class="muted small">${found.length === 1 ? 'נמצא מתכון אחד' : `נמצאו <bdi>${found.length}</bdi> מתכונים`}</p>` : ''}${list(found.map(r => nameItem(r)).join(''))}`
+    : nothing);
 }
 
 let titleCountCache = null;
@@ -741,9 +802,9 @@ function titleCounts() {
   }
   return titleCountCache;
 }
-function nameItem(r) {
+function nameItem(r, note = '') {
   const dup = titleCounts()[normalize(r.title)] > 1;
-  return `<li><a href="#/r/${esc(r.id)}">${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}</a></li>`;
+  return `<li><a href="#/r/${esc(r.id)}">${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a></li>`;
 }
 
 // ---------- recipe: browsing ----------
@@ -756,6 +817,10 @@ function recipeBody(r, cook = false) {
   if (link) meta.push(`<p><a class="ext" href="${esc(link)}" target="_blank" rel="noopener">קישור למתכון המקורי</a></p>`);
   const cats = (r.categories || []).length && !cook
     ? `<div class="chips">${r.categories.map(c => `<span class="chip static">${esc(c)}</span>`).join('')}</div>` : '';
+  const facts = cook ? [] : DETAILS.filter(d => r[d.key]);
+  if (facts.length) meta.push(`<dl class="facts">${facts.map(d => `<div><dt>${esc(d.label)}</dt><dd>${esc(r[d.key])}</dd></div>`).join('')}</dl>`);
+  const tools = (r.tools || []).length ? `<p class="tools"><b>צריך עוד:</b> ${esc(r.tools.join(', '))}</p>` : '';
+  const lastIng = (r.sections || []).findLastIndex(s => (s.ingredients || []).length);
   let stepNo = 0;
   const secs = (r.sections || []).map((s, si) => {
     const ing = (s.ingredients || []).map((x, i) => `<li data-k="i${si}-${i}">${cook ? `<span class="tick">${ICON.check}</span>` : ''}<span class="txt">${ingredientHtml(x)}</span></li>`).join('');
@@ -763,6 +828,7 @@ function recipeBody(r, cook = false) {
     return `<section class="part">
       ${s.title ? `<h3>${esc(s.title)}</h3>` : ''}
       ${ing ? `<ul class="ing" data-list="i${si}">${ing}</ul>` : ''}
+      ${si === lastIng ? tools : ''}
       ${steps ? `${!s.title && ing ? '<h4>אופן ההכנה</h4>' : ''}<ol class="steps" data-list="s${si}">${steps}</ol>` : ''}
     </section>`;
   }).join('');
@@ -770,7 +836,7 @@ function recipeBody(r, cook = false) {
     ? `<button class="note-btn" data-notes aria-label="הערות למתכון" title="הערות">${ICON.note}</button>` : '';
   const reset = cook && (r.sections || []).some(s => (s.ingredients || []).length)
     ? '<button class="btn small reset-ing" data-reset-ing>החזרת כל הרכיבים</button>' : '';
-  return `<div class="title-row"><h1 class="recipe-title">${esc(r.title)}</h1>${noteBtn}</div>${meta.join('')}${cats}${reset}${secs}`;
+  return `<div class="title-row"><h1 class="recipe-title">${esc(r.title)}</h1>${noteBtn}</div>${meta.join('')}${cats}${reset}${lastIng < 0 ? tools : ''}${secs}`;
 }
 
 function renderRecipe(id) {
@@ -889,8 +955,11 @@ function renderEdit(id) {
     r = drafts[0].recipe;
     draftInfo = drafts[0].total > 1 ? `מתכון <bdi>${drafts[0].n}</bdi> מתוך <bdi>${drafts[0].total}</bdi>` : '';
   } else {
-    r = { title: '', source: '', link: '', yield: '', notes: '', categories: [], sections: [blankSection()] };
+    r = { title: '', source: '', link: '', yield: '', notes: '', categories: [], tools: [], sections: [blankSection()] };
   }
+  r.tools = r.tools || [];
+  DETAILS.forEach(d => { r[d.key] = r[d.key] || ''; });
+  r.categories = r.categories || [];
   r.flags = r.flags || { ingredients: [], steps: [] };
   if (!r.sections || !r.sections.length) r.sections = [blankSection()];
   r.sections.forEach(s => { if (!s.ingredients.length) s.ingredients.push(''); if (!s.steps.length) s.steps.push(''); });
@@ -915,13 +984,18 @@ function renderEdit(id) {
         <label class="lbl">כמות<input class="field" name="yield" value="${esc(r.yield)}" placeholder="למשל: 2 עוגות"></label>
         <label class="lbl">קישור למקור<input class="field" name="link" value="${esc(r.link)}" dir="ltr" inputmode="url"></label>
       </div>
+      <div class="row2">${DETAILS.filter(d => !d.options).map(d => `<label class="lbl">${d.field}<input class="field" name="${d.key}" value="${esc(r[d.key])}" placeholder="${d.hint}"></label>`).join('')}</div>
+      <div class="row3">${DETAILS.filter(d => d.options).map(d => `<label class="lbl">${d.field}${d.about ? `<span class="about">${d.about}</span>` : '<span class="about">באיזו טמפרטורה אוכלים</span>'}
+        <select class="field" name="${d.key}"><option value="">לא נבחר</option>${d.options.map(o => `<option ${r[d.key] === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`).join('')}</div>
       <div class="lbl">קטגוריות</div>
       <div class="chips wrap" id="cat-chips">
-        ${state.settings.categories.map(c => `<button type="button" class="chip ${r.categories.includes(c) ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+        ${GROUPS.flatMap(g => state.settings.categories.filter(c => groupOf(c) === g.id)).map(c => `<button type="button" class="chip ${r.categories.includes(c) ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
         <button type="button" class="chip add" id="new-cat">+ קטגוריה חדשה</button>
       </div>
       ${r.sections.map((s, si) => sectionHtml(s, si)).join('')}
       <button type="button" class="btn ghost" id="add-sec">+ חלק נוסף (למשל: מילוי, ציפוי)</button>
+      <div class="lbl">צריך עוד (כלים וציוד)</div>
+      <div id="tools"></div>
       <label class="lbl">הערות<textarea class="field" name="notes" rows="3">${esc(r.notes)}</textarea></label>
       <div class="bottom-bar">
         <button type="submit" class="btn primary big">${drafts.length > 1 && !id ? 'שמירה והבא' : 'שמירה'}</button>
@@ -929,7 +1003,29 @@ function renderEdit(id) {
       </div>
       ${id ? '<button type="button" class="btn danger-link" id="del">מחיקת המתכון</button>' : ''}
       ${!id && drafts.length > 1 ? '<button type="button" class="btn danger-link" id="skip">דילוג על המתכון הזה</button>' : ''}`;
+    drawTools();
     $$('textarea', form).forEach(autoGrow);
+  }
+
+  // Chosen tools, a box to type in, and what was used before.
+  let toolText = '';
+  function drawTools(focus) {
+    $('#tools', form).innerHTML = `
+      ${r.tools.length ? `<div class="chips wrap">${r.tools.map((t, i) => `<button type="button" class="chip on" data-tool-off="${i}" aria-label="הסרת ${esc(t)}">${esc(t)} ✕</button>`).join('')}</div>` : ''}
+      <div class="name-row"><input class="field" id="tool-in" value="${esc(toolText)}" placeholder="למשל: קערה גדולה" enterkeyhint="done" aria-label="הוספת כלי"><button type="button" class="btn" id="tool-add">הוספה</button></div>
+      <div class="chips wrap" id="tool-tips"></div>`;
+    drawToolTips();
+    if (focus) $('#tool-in', form).focus();
+  }
+  function drawToolTips() {
+    const k = normalize(toolText);
+    $('#tool-tips', form).innerHTML = knownTools().filter(t => !r.tools.includes(t) && normalize(t).includes(k)).slice(0, 10)
+      .map(t => `<button type="button" class="chip add" data-tool="${esc(t)}">+ ${esc(t)}</button>`).join('');
+  }
+  function addTools(text) {
+    const add = splitTools(text).filter(t => !r.tools.includes(t));
+    toolText = '';
+    if (add.length) { r.tools.push(...add); dirty = true; }
   }
 
   function sectionHtml(s, si) {
@@ -958,7 +1054,7 @@ function renderEdit(id) {
   // Keeps r in step with what is typed.
   function collect() {
     const f = new FormData(form);
-    ['title', 'source', 'yield', 'link', 'notes'].forEach(k => { r[k] = (f.get(k) || '').toString(); });
+    ['title', 'source', 'yield', 'link', 'notes', ...DETAILS.map(d => d.key)].forEach(k => { r[k] = (f.get(k) || '').toString(); });
     $$('[data-sec-title]', form).forEach(inp => { r.sections[+inp.dataset.secTitle].title = inp.value; });
     $$('.line', form).forEach(l => {
       r.sections[+l.dataset.sec][l.dataset.kind][+l.dataset.i] = $('textarea', l).value;
@@ -968,9 +1064,23 @@ function renderEdit(id) {
 
   form.addEventListener('input', e => {
     dirty = true;
+    if (e.target.id === 'tool-in') {
+      toolText = e.target.value;
+      if (/[,،]/.test(toolText)) { addTools(toolText); drawTools(true); } else drawToolTips();
+    }
     if (e.target.matches('textarea')) autoGrow(e.target);
   });
+  form.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.target.id !== 'tool-in') return;
+    e.preventDefault();
+    addTools(toolText);
+    drawTools(true);
+  });
   form.addEventListener('click', async e => {
+    const tool = e.target.closest('[data-tool]'), off = e.target.closest('[data-tool-off]');
+    if (tool) { addTools(tool.dataset.tool); drawTools(); return; }
+    if (off) { r.tools.splice(+off.dataset.toolOff, 1); dirty = true; drawTools(); return; }
+    if (e.target.closest('#tool-add')) { addTools(toolText); drawTools(true); return; }
     const chip = e.target.closest('[data-cat]');
     if (chip) {
       collect();
@@ -982,13 +1092,12 @@ function renderEdit(id) {
     }
     if (e.target.closest('#new-cat')) {
       collect();
-      const name = await promptBox('קטגוריה חדשה', '', 'שם הקטגוריה');
-      if (name && !name.includes(',')) {
-        if (!state.settings.categories.includes(name)) await saveCategories([...state.settings.categories, name]);
+      const name = await newCategory();
+      if (name) {
         if (!r.categories.includes(name)) r.categories.push(name);
         dirty = true;
         draw();
-      } else if (name) toast('שם קטגוריה לא יכול לכלול פסיק');
+      }
       return;
     }
     const b = e.target.closest('[data-act]');
@@ -1032,6 +1141,7 @@ function renderEdit(id) {
   });
 
   async function save() {
+    addTools(toolText);   // typed, but "הוספה" was not pressed
     collect();
     if (!r.title.trim()) { toast('צריך לתת למתכון שם'); $('[name=title]', form).focus(); return false; }
     if (safeLink(r.link) === null) { toast('הקישור לא תקין. הוא צריך להתחיל ב־https://', 3500); $('[name=link]', form).focus(); return false; }
@@ -1068,7 +1178,7 @@ function renderEdit(id) {
     dirty: () => {
       if (!dirty) return false;
       collect();
-      return (!id && drafts.length > 0) || JSON.stringify(r) !== startJson;
+      return !!toolText.trim() || (!id && drafts.length > 0) || JSON.stringify(r) !== startJson;
     },
     save,
     discard: () => { drafts = []; }
@@ -1101,6 +1211,7 @@ const PASTE_EXAMPLE = `*עוגת שמרים של סבתא*
 1 כף שמרים
 מילוי:
 200 גרם שוקולד
+צריך עוד: קערה גדולה, מיקסר
 
 אופן ההכנה:
 1. לשים את כל מצרכי הבצק.
@@ -1196,6 +1307,18 @@ function renderPaste(voice) {
 
 // ---------- categories ----------
 
+// Asks for a name and a group. Returns the name, or null.
+async function newCategory() {
+  const name = await promptBox('קטגוריה חדשה', '', 'שם הקטגוריה');
+  if (!name) return null;
+  if (name.includes(',')) { toast('שם קטגוריה לא יכול לכלול פסיק'); return null; }
+  if (state.settings.categories.includes(name)) return name;
+  const group = await modal({ title: `לאיזו קבוצה שייכת "${name}"?`, text: 'הקבוצה קובעת איפה היא תופיע בסינון.', buttons: GROUPS.map(g => ({ label: g.label, value: g.id })) });
+  if (!group) return null;
+  await saveCategories([...state.settings.categories, name], { [name]: group });
+  return name;
+}
+
 function renderCategories() {
   const counts = {};
   state.recipes.forEach(r => (r.categories || []).forEach(c => { counts[c] = (counts[c] || 0) + 1; }));
@@ -1203,27 +1326,30 @@ function renderCategories() {
     back: '#/settings',
     title: 'ניהול קטגוריות',
     body: `
-      <ul class="manage">${state.settings.categories.map(c => `
+      <ul class="manage">${GROUPS.flatMap(g => state.settings.categories.filter(c => groupOf(c) === g.id)).map(c => `
         <li><span>${esc(c)} <span class="muted small">(<bdi>${counts[c] || 0}</bdi>)</span></span>
-          <span class="acts">
+          <span class="acts wrap">
+            <select class="field group-sel" data-group-of="${esc(c)}" aria-label="הקבוצה של ${esc(c)}">${GROUPS.map(g => `<option value="${g.id}" ${groupOf(c) === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}</select>
             <button class="btn small" data-ren="${esc(c)}">שינוי שם</button>
             <button class="btn small danger" data-del="${esc(c)}">מחיקה</button>
           </span></li>`).join('')}
       </ul>
       <button class="btn primary" id="add-cat">+ קטגוריה חדשה</button>
-      <p class="hint">מחיקת קטגוריה לא מוחקת את המתכונים שבה. שינוי שם מעדכן את כל המתכונים.</p>`
+      <p class="hint">מחיקת קטגוריה לא מוחקת את המתכונים שבה. שינוי שם מעדכן את כל המתכונים.</p>
+      <p class="hint">בסינון, שתי קטגוריות מאותה קבוצה מציגות מתכונים ששייכים לאחת מהן (עוף או בקר). רק ב"מאפיינים" צריך את שתיהן (מתוקים וגם חגים).</p>`
   });
   const body = $('.content');
+  body.addEventListener('change', async e => {
+    const g = e.target.closest('[data-group-of]');
+    if (!g) return;
+    try { await saveCategories(state.settings.categories, { [g.dataset.groupOf]: g.value }); toast('הקבוצה עודכנה'); }
+    catch (err) { console.error(err); toast('השמירה לא הצליחה'); }
+  });
   body.addEventListener('click', async e => {
     const ren = e.target.closest('[data-ren]');
     const del = e.target.closest('[data-del]');
     if (e.target.closest('#add-cat')) {
-      const name = await promptBox('קטגוריה חדשה', '', 'שם הקטגוריה');
-      if (!name) return;
-      if (name.includes(',')) return toast('שם קטגוריה לא יכול לכלול פסיק');
-      if (state.settings.categories.includes(name)) return toast('הקטגוריה כבר קיימת');
-      await saveCategories([...state.settings.categories, name]);
-      renderCategories();
+      if (await newCategory()) renderCategories();
     } else if (ren) {
       const old = ren.dataset.ren;
       const name = await promptBox('שינוי שם', old);
@@ -1238,6 +1364,69 @@ function renderCategories() {
       await removeCategory(c);
       renderCategories();
     }
+  });
+}
+
+// ---------- product glossary ----------
+
+function renderProducts() {
+  shell({
+    back: '#/settings',
+    title: 'מילון מוצרים',
+    body: `
+      <p class="hint">שמות שונים של אותו מוצר, כדי שהחיפוש ימצא את כולם. המתכונים עצמם לא משתנים.</p>
+      <div class="search-box"><span class="search-icon">${ICON.search}</span><input id="pq" type="search" placeholder="חיפוש מוצר" aria-label="חיפוש מוצר" autocomplete="off"></div>
+      <p><button class="btn primary" id="add-product">+ מוצר חדש</button></p>
+      <ul class="names" id="products"></ul>`
+  });
+  const draw = () => {
+    const { products } = state.glossary, k = normalize($('#pq').value);
+    const rows = Object.keys(products).sort(sortHe).filter(n => normalize([n, ...products[n].names].join(' ')).includes(k));
+    $('#products').innerHTML = rows.map(n => `<li><button class="product" data-product="${esc(n)}"><b>${esc(n)}</b>
+      ${products[n].names.length ? `<span class="muted small">${esc(products[n].names.join(', '))}</span>` : ''}
+      ${products[n].of ? `<span class="muted small">סוג של: ${esc(products[n].of)}</span>` : ''}</button></li>`).join('') || '<li class="empty muted">לא נמצא. אפשר להוסיף מוצר חדש.</li>';
+  };
+  $('#pq').addEventListener('input', draw);
+  $('#add-product').onclick = () => editProduct(null, draw);
+  $('#products').onclick = e => { const b = e.target.closest('[data-product]'); if (b) editProduct(b.dataset.product, draw); };
+  draw();
+}
+
+function editProduct(name, done) {
+  const { products, byName } = state.glossary;
+  const p = products[name] || { names: [], of: '' };
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true">
+    <h2>${name ? esc(name) : 'מוצר חדש'}</h2>
+    ${name ? '' : `<label class="lbl">שם המוצר<input class="field" name="name" value="${esc($('#pq')?.value || '')}" required></label>`}
+    <label class="lbl">שמות נוספים, עם פסיקים<textarea class="field" name="names" rows="3" placeholder="למשל: בצלים">${esc(p.names.join(', '))}</textarea></label>
+    <label class="lbl">סוג של (לא חובה)<input class="field" name="of" value="${esc(p.of)}" list="all-products" placeholder="למשל: גבינה"></label>
+    <datalist id="all-products">${Object.keys(products).filter(n => n !== name).map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    <p class="muted small">"גבינה צהובה" היא סוג של "גבינה": חיפוש "גבינה" ימצא גם אותה.</p>
+    <div class="modal-actions"><button class="btn primary">שמירה</button>${name ? '<button type="button" class="btn danger" data-off>מחיקה</button>' : ''}<button type="button" class="btn" data-close>ביטול</button></div>
+  </form>`;
+  document.body.appendChild(wrap);
+  const store = async (n, v) => {
+    try { await saveProduct(n, v); wrap.remove(); toast('המילון עודכן'); done(); } catch (e) { console.error(e); toast('השמירה לא הצליחה'); }
+  };
+  wrap.addEventListener('click', async e => {
+    if (e.target === wrap || e.target.closest('[data-close]')) return wrap.remove();
+    if (e.target.closest('[data-off]') && await confirmBox('מחיקה מהמילון', `למחוק את "${name}" מהמילון? המתכונים לא ישתנו.`, 'מחיקה', 'danger')) store(name, { off: true });
+  });
+  $('form', wrap).addEventListener('submit', e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const n = name || f.get('name').trim();
+    if (!normalize(n) || /^__/.test(n)) return toast('צריך לתת למוצר שם');
+    const names = splitNames(f.get('names')).filter(x => normalize(x) && normalize(x) !== normalize(n));
+    const taken = [...(name ? [] : [n]), ...names].find(x => byName.has(normalize(x)) && byName.get(normalize(x)) !== name);
+    if (taken) return toast(`"${taken}" כבר מופיע במילון, תחת "${byName.get(normalize(taken))}"`, 4000);
+    const ofText = f.get('of').trim();
+    const of = ofText ? byName.get(normalize(ofText)) : '';
+    if (of === undefined) return toast(`"${ofText}" לא נמצא במילון. צריך להוסיף אותו קודם.`, 4000);
+    if (name && of && state.glossary.family(name).has(of)) return toast('מוצר לא יכול להיות סוג של עצמו');
+    store(n, { names, of });
   });
 }
 
@@ -1313,17 +1502,24 @@ function renderUsers() {
 
 const HELP = [
   ['התקנה בטלפון ובמחשב', `<p><b>טלפון אנדרואיד:</b> פותחים את <a class="ext" href="${INSTALL_URL}">דף ההתקנה</a>, מורידים את האפליקציה ומתקינים. כשיוצאת גרסה חדשה מופיע פס במסך הפתיחה עם כפתור "עדכון".</p><p><b>מחשב:</b> נכנסים בדפדפן ל־<bdi dir="ltr">${APP_URL.replace('https://', '')}</bdi> עם אותו חשבון Google. אותם מתכונים מופיעים בשני המקומות.</p>`],
-  ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן ("בצל" ימצא גם "ובצל"). כדי למצוא גם חלקי מילים ("בצל" בתוך "בצלים"), מסמנים "מצא גם חלק ממילה".</p>`],
-  ['קטגוריות', `<p>לחיצה על קטגוריה מתחת לחיפוש מציגה רק את המתכונים שבה. "✕ ביטול הסינון" מחזיר את כל המתכונים. מוסיפים, משנים ומוחקים קטגוריות בהגדרות ← ניהול קטגוריות.</p>`],
+  ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן. כדי למצוא גם חלקי מילים, מסמנים "מצא גם חלק ממילה".</p>
+    <p><b>לפי כמה רכיבים:</b> כותבים אותם עם פסיקים, למשל "תפוחי אדמה, קישוא וגזר". קודם מופיעים המתכונים שיש בהם הכול, ואחריהם מתכונים שיש בהם חלק, עם ציון מה חסר.</p>`],
+  ['מילון מוצרים', `<p>בזכות המילון, "תפו״א" ו"תפוחי אדמה" נמצאים כאותו מוצר, ו"בצל" לא מוצא "אבקת מרק בצל". מוסיפים ומשנים שמות בהגדרות ← מילון מוצרים. המתכונים עצמם לא משתנים.</p>`],
+  ['סינון וקטגוריות', `<p>לוחצים על קטגוריה כדי לסמן אותה, ולוחצים שוב כדי לבטל. אפשר לסמן כמה:</p><ul>
+    <li>שתיים מאותה שורה, למשל עוף ובקר: מתכונים ששייכים לאחת מהן.</li>
+    <li>שתיים משורות שונות, למשל עוף ומרקים: רק מתכונים ששייכים לשתיהן.</li>
+    <li>בשורה "מאפיינים", למשל מתוקים וללא גלוטן: רק מתכונים ששייכים לשתיהן.</li></ul>
+    <p>המספר ליד כל קטגוריה מראה כמה מתכונים ממנה מתאימים לשאר הבחירות. מוסיפים, משנים ומעבירים קטגוריות בין קבוצות בהגדרות ← ניהול קטגוריות.</p>`],
   ['דפדוף, הכנה ועריכה', `<ul>
     <li>לחיצה על שם מתכון פותחת אותו לקריאה.</li>
     <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא יורד לסוף הרשימה. לחיצה נוספת מבטלת את הסימון. "החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
     <li><b>עריכה</b> מאפשרת לשנות כל חלק במתכון. השינויים נשמרים רק בלחיצה על "שמירה".</li>
+    <li>בעריכה אפשר למלא גם זמני הכנה, רמת קושי (כמה קל להצליח), רמת מאמץ (כמה צריך להשקיע), איך מגישים, ו"צריך עוד" (כלים וציוד). כל אלה לא חובה, ומה שריק לא מוצג.</li>
     <li>אייקון הפתק ליד שם המתכון פותח את ההערות שלכם, למשל "בפעם הבאה פחות סוכר". מוסיפים הערות במסך העריכה.</li></ul>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
-    <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח.</p>`],
+    <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
   ['הוספת מתכון', `<p>לוחצים על ה־<b>+</b> במסך הפתיחה ובוחרים:</p><ul>
-    <li><b>הדבקת טקסט:</b> מעתיקים מתכון ומדביקים. האפליקציה מפרידה לבד בין השם, הרכיבים ואופן ההכנה. מה שהיא לא בטוחה לגביו מסומן בצהוב, והכפתור ⇄ מעביר שורה בין רכיבים לאופן הכנה. פורמט מומלץ: שם בשורה הראשונה, אחריו הרכיבים, שורה ריקה, ואופן ההכנה.</li>
+    <li><b>הדבקת טקסט:</b> מעתיקים מתכון ומדביקים. האפליקציה מפרידה לבד בין השם, הרכיבים ואופן ההכנה. מה שהיא לא בטוחה לגביו מסומן בצהוב, והכפתור ⇄ מעביר שורה בין רכיבים לאופן הכנה. פורמט מומלץ: שם בשורה הראשונה, אחריו הרכיבים, שורה ריקה, ואופן ההכנה. גם שורות כמו "צריך עוד: קערה, מיקסר", "רמת קושי: קל" ו"זמן הכנה כולל: שעה" מזוהות לבד.</li>
     <li><b>הכתבה קולית:</b> לוחצים על המיקרופון ומקריאים. אומרים "שורה חדשה" כדי לרדת שורה, ו"שורה ריקה" בין הרכיבים לאופן ההכנה.</li>
     <li><b>הקלדה:</b> טופס ריק.</li></ul>
     <p>אם כבר יש מתכון באותו שם, האפליקציה שואלת אם להוסיף מתכון חדש.</p>`],
@@ -1377,8 +1573,15 @@ function renderSettings() {
         <p class="muted small">שליחת כל המתכונים שלך למשתמש/ת אחר/ת של Matkon. הם יתווספו אצלו/ה רק אחרי אישור.</p>
         <button class="btn" id="share-all">שיתוף כל המתכונים</button>
       </div>
+      ${hasSound() ? `<div class="card">
+        <h3>צלצול הטיימר</h3>
+        <p class="muted small">נשמר בטלפון הזה בלבד. צליל נוכחי: <b>${esc(phone.sound || 'ללא צליל')}</b></p>
+        <div class="row-btns"><button class="btn" id="pick-sound">בחירת צליל</button><button class="btn" id="try-sound">ניסיון</button></div>
+        <label class="check-line"><input type="checkbox" id="vibrate" ${phone.vibrate ? 'checked' : ''}> רטט</label>
+      </div>` : ''}
       <ul class="menu">
         <li><a href="#/categories">ניהול קטגוריות</a></li>
+        <li><a href="#/products">מילון מוצרים</a></li>
         <li><a href="#/backup">גיבוי, שחזור וייצוא</a></li>
         <li><a href="#/trash">סל המחזור</a></li>
         ${isAdmin() ? '<li><a href="#/users">ניהול משתמשים</a></li>' : ''}
@@ -1400,6 +1603,14 @@ function renderSettings() {
   });
   $('#logout').onclick = async () => { if (await confirmBox('יציאה מהחשבון', deviceCopy() === 'none' ? 'לצאת מהחשבון במכשיר הזה?' : 'לצאת מהחשבון? העותק שבמכשיר יישאר. אפשר לשנות את זה בהגדרות, ב"עותק במכשיר הזה".', 'יציאה')) logout(); };
   $('#share-all').onclick = () => openShare(null);
+  if (hasSound()) {
+    $('#pick-sound').onclick = async () => {
+      try { Object.assign(phone, await ask('soundPick')); if (location.hash === '#/settings') renderSettings(); }
+      catch (e) { if (e.code !== 'app/cancelled') { console.error(e); toast('בחירת הצליל לא הצליחה'); } }
+    };
+    $('#try-sound').onclick = () => ask('soundTest').catch(e => { console.error(e); toast('ההשמעה לא הצליחה'); });
+    $('#vibrate').onchange = e => { phone.vibrate = e.target.checked; ask('soundVibrate', { on: phone.vibrate }).catch(console.error); };
+  }
   $('#save-name').onclick = async () => {
     const v = $('#my-name').value.trim();
     if (!v) return toast('צריך למלא שם');
@@ -1529,7 +1740,7 @@ function renderBackup() {
     const f = e.target.closest('[data-file]');
     if (!f) return;
     try {
-      const { categories, missing, different } = await openBackup(f.dataset.file);
+      const { missing, different, ...lists } = await openBackup(f.dataset.file);
       if (!missing.length && !different.length) return toast('כל המתכונים שבגיבוי כבר נמצאים אצלך, בלי הבדלים.', 3500);
       const buttons = [];
       if (missing.length) buttons.push({ label: `החזרת החסרים (${missing.length})`, value: 'missing', kind: 'primary' });
@@ -1542,7 +1753,7 @@ function renderBackup() {
       });
       if (!v) return;
       const list = v === 'missing' ? missing : [...missing, ...different];
-      await restoreRecipes(list, categories);
+      await restoreRecipes(list, lists);
       toast(`${list.length} מתכונים שוחזרו`, 3500);
     } catch (err) { driveError(err); }
   };

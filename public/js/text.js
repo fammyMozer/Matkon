@@ -85,12 +85,50 @@ function wordMatches(token, q, partial) {
   return false;
 }
 
+// The word without the letters that attach to its start: "ובצל" -> "בצל".
+export function matchesPrefixed(word) {
+  const out = [];
+  for (let i = 1; i <= 3 && word.length - i >= 2 && HEB_PREFIX.test(word.slice(0, i)); i++) out.push(word.slice(i));
+  return out;
+}
+
 // Every word of the query has to appear, in the name or the ingredients.
 export function matches(text, query, partial) {
   const words = normalize(query).split(' ').filter(Boolean);
   if (!words.length) return true;
   const tokens = text.split(' ');
   return words.every(q => tokens.some(t => wordMatches(t, q, partial)));
+}
+
+// ---------- details of a recipe: difficulty, times, tools ----------
+
+export const DETAILS = [
+  { key: 'timeNet', label: 'הכנה נטו', field: 'זמן הכנה נטו', hint: 'למשל: 20 דקות', paste: /^(?:זמן )?(?:הכנה נטו|עבודה נטו|עבודה)$/ },
+  { key: 'timeTotal', label: 'הכנה כולל', field: 'זמן הכנה כולל', hint: 'למשל: שעה וחצי', paste: /^(?:זמן )?(?:הכנה כולל|כולל|הכנה כוללת)$/ },
+  { key: 'difficulty', label: 'קושי', field: 'רמת קושי', about: 'כמה קל להצליח עם התוצאה', options: ['קל', 'בינוני', 'קשה'], paste: /^(?:רמת |דרגת )?קושי$/ },
+  { key: 'effort', label: 'מאמץ', field: 'רמת מאמץ', about: 'כמה צריך להשקיע בתהליך', options: ['מעט', 'בינוני', 'הרבה'], paste: /^(?:רמת )?מאמץ$/ },
+  { key: 'serve', label: 'הגשה', field: 'איך מגישים', options: ['חם', 'פושר', 'בטמפרטורת החדר', 'קר'], paste: /^(?:איך מגישים|הגשה|טמפרטורת הגשה|טמפרטורה)$/ }
+];
+export function splitTools(s) {
+  return [...new Set(String(s || '').split(/[,،;\n]/).map(x => x.trim().replace(/[.]$/, '')).filter(Boolean))];
+}
+export const detailLines = r => DETAILS.filter(d => r[d.key]).map(d => `${d.field}: ${r[d.key]}`);
+
+// "רמת קושי: קל" -> ['difficulty', 'קל']
+function readDetail(line) {
+  const m = line.match(/^([^:]{3,20}):\s*(.+)$/);
+  const d = m && DETAILS.find(x => x.paste.test(m[1].trim()));
+  if (!d) return null;
+  const v = m[2].trim().replace(/[.]$/, '');
+  return d.options ? (d.options.includes(v) ? [d.key, v] : null) : v.length <= 40 ? [d.key, v] : null;
+}
+const TOOLS_LINE = /^(?:מה )?צריך עוד(?:\s*:\s*(.*)|\s+(.+)|)$/;
+// Without a colon it may also be an ordinary step: "צריך עוד 10 דקות בתנור".
+function readTools(line, inSteps) {
+  const m = line.match(TOOLS_LINE);
+  if (!m) return null;
+  if (m[2] && (inSteps || /[\d.!]|דקות|דקה|שעה|שעות/.test(m[2]))) return null;
+  return m[1] || m[2] || '';
 }
 
 // ---------- paste parsing ----------
@@ -134,13 +172,24 @@ function parseOne(raw) {
   while (lines.length && !lines[0]) lines.shift();
   const r = {
     title: stripStars(lines.shift() || ''), source: '', link: '', yield: '',
+    timeNet: '', timeTotal: '', difficulty: '', effort: '', serve: '', tools: [],
     sections: [], notes: '', categories: [], flags: { ingredients: [], steps: [] }
   };
   const rest = [];
+  let toolList = false, inSteps = false;
   for (const l of lines) {
-    if (isLink(l)) { if (!r.link) r.link = l; continue; }
+    if (isLink(l)) { if (!r.link) r.link = l; toolList = false; continue; }
+    if (STEP_HEADER.test(l)) inSteps = true;
+    const detail = readDetail(l);
+    if (detail) { r[detail[0]] = detail[1]; toolList = false; continue; }
+    const tools = readTools(l, inSteps);
+    if (tools !== null) { r.tools.push(...splitTools(tools)); toolList = !tools; continue; }
+    // A bare "צריך עוד" heading: the lines under it, until an empty line.
+    if (toolList && l && !STEP_HEADER.test(l) && !PART.test(l)) { r.tools.push(...splitTools(l.replace(/^[-•]\s*/, ''))); continue; }
+    toolList = false;
     rest.push(l);
   }
+  r.tools = [...new Set(r.tools)];
 
   // Head: description / source lines, until the ingredients start.
   const head = [];
@@ -294,6 +343,9 @@ export function recipeToPaste(r) {
   const one = x => String(x ?? '').replace(/\s+/g, ' ').trim();
   const head = [`*${one(r.title)}*`];
   if (one(r.source)) head.push(one(r.source));
+  head.push(...detailLines(r).map(one));
+  const tools = (r.tools || []).map(one).filter(Boolean);
+  const toolsLine = tools.length ? [`צריך עוד: ${tools.join(', ')}`] : [];
   head.push('', one(r.yield) ? `מצרכים (${one(r.yield)})` : 'מצרכים:');
   const secs = (r.sections || []).map(s => ({
     title: one(s.title), ingredients: (s.ingredients || []).map(one).filter(Boolean), steps: (s.steps || []).map(one).filter(Boolean)
@@ -301,10 +353,10 @@ export function recipeToPaste(r) {
   const tail = one(r.link) ? ['', one(r.link)] : [];
   const method = steps => (steps.length ? ['', 'אופן ההכנה:', ...steps.map((x, i) => `${i + 1}. ${x}`)] : []);
   // The simple layout, when it says everything: all the ingredients, then one method.
-  const simple = [...head, ...secs.flatMap(s => (s.ingredients.length ? [...(s.title ? [`${s.title}:`] : []), ...s.ingredients] : [])),
+  const simple = [...head, ...secs.flatMap(s => (s.ingredients.length ? [...(s.title ? [`${s.title}:`] : []), ...s.ingredients] : [])), ...toolsLine,
     ...method(secs.flatMap(s => s.steps)), ...tail].join('\n');
   const back = parseRecipes(simple);
   if (back.length === 1 && JSON.stringify(back[0].sections) === JSON.stringify(secs)) return simple;
-  return [...head, ...secs.flatMap(s => ['', `== ${s.title} ==`, ...s.ingredients, ...method(s.steps)]), ...tail].join('\n');
+  return [...head, ...toolsLine, ...secs.flatMap(s => ['', `== ${s.title} ==`, ...s.ingredients, ...method(s.steps)]), ...tail].join('\n');
 }
 export const recipesToText = list => list.map(recipeToPaste).join('\n\n\n');

@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -55,6 +56,7 @@ public class MainActivity extends ComponentActivity {
 
     private Bridge.Reply driveReply;
     private Bridge.Reply saveReply;
+    private Bridge.Reply soundReply;
     private String saveText;
     private Runnable afterMic;
 
@@ -89,6 +91,23 @@ public class MainActivity extends ComponentActivity {
                     reply.fail("failed: " + e.getMessage());
                 }
                 saveText = null;
+            });
+
+    private final ActivityResultLauncher<Intent> pickSound =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                Bridge.Reply reply = soundReply;
+                soundReply = null;
+                if (reply == null) return;
+                if (result.getResultCode() != RESULT_OK || result.getData() == null) {
+                    reply.fail("cancelled");
+                    return;
+                }
+                try {
+                    TimerSound.choose(this, result.getData().getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI));
+                    reply.ok(TimerSound.describe(this, new JSONObject()));
+                } catch (Exception e) {
+                    reply.fail("failed: " + e.getMessage());
+                }
             });
 
     private final ActivityResultLauncher<String> askMic =
@@ -161,6 +180,7 @@ public class MainActivity extends ComponentActivity {
     @Override
     protected void onStop() {
         visible = false;
+        TimerSound.stop(this);
         speech.stop();
         super.onStop();
     }
@@ -219,7 +239,7 @@ public class MainActivity extends ComponentActivity {
         switch (op) {
             case "hello": {
                 FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
-                reply.ok(new JSONObject()
+                reply.ok(TimerSound.describe(this, new JSONObject())
                         .put("version", BuildInfo.version(this))
                         .put("autoBackup", BackupWorker.isOn(this))
                         .put("email", user == null || user.getEmail() == null ? "" : user.getEmail()));
@@ -255,6 +275,27 @@ public class MainActivity extends ComponentActivity {
                 break;
             case "timerCancel":
                 TimerReceiver.cancel(this, args.getInt("timer"));
+                reply.ok();
+                break;
+            case "soundPick":
+                TimerSound.stop(this);
+                soundReply = reply;
+                pickSound.launch(TimerSound.picker(this));
+                break;
+            case "soundVibrate":
+                TimerSound.setVibrate(this, args.getBoolean("on"));
+                reply.ok();
+                break;
+            case "soundTest":
+                TimerSound.test(this);
+                reply.ok();
+                break;
+            case "ringStart":
+                TimerSound.start(this);
+                reply.ok();
+                break;
+            case "ringStop":
+                TimerSound.stop(this);
                 reply.ok();
                 break;
             case "speechStart":
