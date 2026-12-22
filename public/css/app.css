@@ -327,10 +327,20 @@ details summary { cursor: pointer; font-weight: 600; }
 
 /* ---------- 1.5.0 ---------- */
 .search-opts { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.filter-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
-.filter-label { flex: none; width: 5.6em; font-size: .82rem; font-weight: 600; color: var(--muted); line-height: 1.2; }
-.filter-row .chips { flex: 1; min-width: 0; margin: 3px 0; padding-bottom: 0; gap: 6px; }
-.chip.none { opacity: .45; }
+.filter-box { display: grid; gap: 8px; margin: 6px 0 14px; }
+.filter-list { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.filter-list > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 10px 14px; border: 0; background: none; text-align: start; }
+.filter-list .picked { flex: 1; text-align: end; color: var(--muted); font-size: .88rem; }
+.filter-list .arrow { color: var(--muted); font-size: .7rem; }
+.filter-list ul { list-style: none; margin: 0; padding: 0; max-height: 46vh; overflow-y: auto; }
+.filter-list label { display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 6px 14px; border-top: 1px solid var(--border); }
+.filter-list input { width: 22px; height: 22px; accent-color: var(--accent); }
+.filter-list .count { margin-inline-start: auto; color: var(--muted); font-size: .85rem; }
+.filter-box .row-btns { position: sticky; bottom: 0; margin: 0; padding: 10px 0 calc(env(safe-area-inset-bottom) + 10px); background: var(--bg); }
+.fab[hidden] { display: none; }
+.filter-list .none { color: var(--muted); }
+.update-bar { position: fixed; z-index: 45; inset-inline: 16px; bottom: calc(env(safe-area-inset-bottom) + 88px); max-width: 420px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px; border-radius: 12px; background: var(--text); color: var(--bg); }
+.update-bar .btn { color: var(--text); }
 .filter-bar { justify-content: flex-start; margin-top: 10px; }
 .filter-bar .btn { margin-inline-start: auto; }
 .names .miss { display: block; color: var(--muted); font-size: .85em; }

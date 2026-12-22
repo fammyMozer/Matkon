@@ -9,7 +9,7 @@ import {
   shareRecipe, shareAll, acceptItem, declineItem, appUsers, isAppUser, isChangedLocally, contentOf,
   deviceCopy, setDeviceCopy, TRASH_DAYS, watchTrash, restoreFromTrash, deleteForever,
   backupDue, backupNow, driveBackups, openBackup, restoreRecipes,
-  groupOf, knownTools, saveProduct
+  groupOf, categoriesIn, knownTools, saveProduct
 } from './store.js';
 import { esc, ingredientHtml, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, recipesToText, DETAILS, detailLines, splitTools } from './text.js';
 import { parseQuery, partMatches, splitNames, DEFAULT_PRODUCTS } from './products.js';
@@ -610,7 +610,8 @@ const home = {
   q: sessionStorage.getItem('q') || '',
   partial: sessionStorage.getItem('partial') === '1',
   sel: stored('sel', {}),      // group id -> chosen values
-  open: localStorage.getItem('filterOpen') !== '0'
+  open: false,                 // the filter window
+  list: ''                     // the list that is open in it
 };
 function saveHome() {
   sessionStorage.setItem('q', home.q);
@@ -621,7 +622,7 @@ function saveHome() {
 // The filter rows: the category groups, and how the dish is served.
 const SERVE = DETAILS.find(d => d.key === 'serve');
 function filterGroups() {
-  const groups = GROUPS.map(g => ({ ...g, items: state.settings.categories.filter(c => groupOf(c) === g.id), of: r => r.categories || [] }));
+  const groups = GROUPS.map(g => ({ ...g, items: categoriesIn(g), of: r => r.categories || [] }));
   groups.push({ id: 'serve', label: 'הגשה', any: true, items: SERVE.options, of: r => (r.serve ? [r.serve] : []) });
   return groups;
 }
@@ -632,6 +633,7 @@ const fits = (r, g) => {
 };
 
 function renderHome() {
+  home.open = false;
   shell({
     actions: `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button><button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`,
     fab: true,
@@ -656,7 +658,6 @@ function renderHome() {
   $('#partial').addEventListener('change', e => { home.partial = e.target.checked; saveHome(); drawHomeList(); });
   $('#toggle-filter').onclick = () => {
     home.open = !home.open;
-    try { localStorage.setItem('filterOpen', home.open ? '1' : '0'); } catch { /* ignore */ }
     drawHomeList();
   };
   const toggle = (group, v) => {
@@ -670,9 +671,12 @@ function renderHome() {
     const u = e.target.closest('[data-unsel]');
     if (u) toggle(u.dataset.group, u.dataset.unsel);
   });
+  $('#cats').addEventListener('change', e => { if (e.target.dataset.cat) toggle(e.target.dataset.group, e.target.dataset.cat); });
   $('#cats').addEventListener('click', e => {
-    const c = e.target.closest('[data-cat]');
-    if (c) toggle(c.dataset.group, c.dataset.cat);
+    const h = e.target.closest('[data-list]');
+    if (h) { home.list = home.list === h.dataset.list ? '' : h.dataset.list; drawHomeList(); $(`#cats [data-list="${h.dataset.list}"]`)?.focus(); }
+    if (e.target.closest('[data-filter-clear]')) { home.sel = {}; saveHome(); drawHomeList(); }
+    if (e.target.closest('[data-filter-done]')) { home.open = false; drawHomeList(); window.scrollTo(0, 0); }
   });
   drawHomeList();
 }
@@ -736,20 +740,30 @@ function drawHomeList() {
   const full = all.filter(r => textOk.get(r).length === query.parts.length);
   const active = groups.flatMap(g => chosen(g).map(v => ({ g, v })));
 
-  // The number on a chip: how many recipes of that kind fit everything else that is chosen.
-  const scroll = Object.fromEntries($$('#cats [data-row]').map(x => [x.dataset.row, x.scrollLeft]));
-  $('#toggle-filter').textContent = home.open ? 'הסתרת הסינון' : 'סינון';
-  $('#toggle-filter').setAttribute('aria-expanded', home.open);
-  $('#cats').innerHTML = !home.open ? '' : groups.map(g => {
+  // The number next to a category: how many recipes of that kind fit everything else that is chosen.
+  const toggleBtn = $('#toggle-filter');
+  toggleBtn.textContent = active.length ? `סינון (${active.length})` : 'סינון';
+  toggleBtn.setAttribute('aria-expanded', home.open);
+  const fitting = full.filter(r => groups.every(g => fits(r, g))).length;
+  const catsEl = $('#cats'), focused = document.activeElement?.dataset?.cat, top = $('ul', catsEl)?.scrollTop || 0;
+  $('#recent').hidden = $('#list').hidden = home.open;
+  $('.fab').hidden = home.open;
+  catsEl.innerHTML = !home.open ? '' : `<div class="filter-box">${groups.map(g => {
+    if (!g.items.length || (g.id === 'serve' && !all.some(r => r.serve))) return '';
     const pool = full.filter(r => groups.every(x => (x === g && g.any) || fits(r, x)));
-    if (g.id === 'serve' && !all.some(r => r.serve)) return '';
-    if (!g.items.length) return '';
-    return `<div class="filter-row"><span class="filter-label">${esc(g.label)}</span><div class="chips scroll" data-row="${g.id}">${g.items.map(c => {
-      const n = pool.filter(r => g.of(r).includes(c)).length, on = chosen(g).includes(c);
-      return `<button class="chip ${on ? 'on' : n ? '' : 'none'}" aria-pressed="${on}" data-group="${g.id}" data-cat="${esc(c)}">${esc(c)} <span class="count">${n}</span></button>`;
-    }).join('')}</div></div>`;
-  }).join('');
-  $$('#cats [data-row]').forEach(x => { x.scrollLeft = scroll[x.dataset.row] || 0; });
+    const on = chosen(g), open = home.list === g.id;
+    return `<div class="filter-list"><button data-list="${g.id}" aria-expanded="${open}"><b>${esc(g.label)}</b><span class="picked">${on.length ? esc(on.join(', ')) : 'הכול'}</span><span class="arrow" aria-hidden="true">${open ? '▲' : '▼'}</span></button>
+      ${open ? `<ul>${g.items.map(c => {
+        const n = pool.filter(r => g.of(r).includes(c)).length;
+        return `<li><label class="${n || on.includes(c) ? '' : 'none'}"><input type="checkbox" data-group="${g.id}" data-cat="${esc(c)}" ${on.includes(c) ? 'checked' : ''}><span>${esc(c)}</span><span class="count">${n}</span></label></li>`;
+      }).join('')}</ul>` : ''}</div>`;
+  }).join('')}
+    <div class="row-btns"><button class="btn primary" data-filter-done>${fitting === 0 ? 'אין מתכונים מתאימים' : fitting === 1 ? 'הצגת מתכון אחד' : `הצגת ${fitting} מתכונים`}</button>${active.length ? '<button class="btn" data-filter-clear>ניקוי הכול</button>' : ''}</div></div>`;
+  if (home.open) {
+    const ul = $('ul', catsEl);
+    if (ul) ul.scrollTop = top;
+    if (focused) $$('[data-cat]', catsEl).find(x => x.dataset.cat === focused)?.focus({ preventScroll: true });
+  }
 
   const searching = home.q.trim() || active.length;
   const recentEl = $('#recent');
@@ -989,7 +1003,7 @@ function renderEdit(id) {
         <select class="field" name="${d.key}"><option value="">לא נבחר</option>${d.options.map(o => `<option ${r[d.key] === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`).join('')}</div>
       <div class="lbl">קטגוריות</div>
       <div class="chips wrap" id="cat-chips">
-        ${GROUPS.flatMap(g => state.settings.categories.filter(c => groupOf(c) === g.id)).map(c => `<button type="button" class="chip ${r.categories.includes(c) ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+        ${GROUPS.flatMap(categoriesIn).map(c => `<button type="button" class="chip ${r.categories.includes(c) ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
         <button type="button" class="chip add" id="new-cat">+ קטגוריה חדשה</button>
       </div>
       ${r.sections.map((s, si) => sectionHtml(s, si)).join('')}
@@ -1326,7 +1340,7 @@ function renderCategories() {
     back: '#/settings',
     title: 'ניהול קטגוריות',
     body: `
-      <ul class="manage">${GROUPS.flatMap(g => state.settings.categories.filter(c => groupOf(c) === g.id)).map(c => `
+      <ul class="manage">${GROUPS.flatMap(categoriesIn).map(c => `
         <li><span>${esc(c)} <span class="muted small">(<bdi>${counts[c] || 0}</bdi>)</span></span>
           <span class="acts wrap">
             <select class="field group-sel" data-group-of="${esc(c)}" aria-label="הקבוצה של ${esc(c)}">${GROUPS.map(g => `<option value="${g.id}" ${groupOf(c) === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}</select>
@@ -1336,7 +1350,7 @@ function renderCategories() {
       </ul>
       <button class="btn primary" id="add-cat">+ קטגוריה חדשה</button>
       <p class="hint">מחיקת קטגוריה לא מוחקת את המתכונים שבה. שינוי שם מעדכן את כל המתכונים.</p>
-      <p class="hint">בסינון, שתי קטגוריות מאותה קבוצה מציגות מתכונים ששייכים לאחת מהן (עוף או בקר). רק ב"מאפיינים" צריך את שתיהן (מתוקים וגם חגים).</p>`
+      <p class="hint">בסינון, שתי קטגוריות מאותה קבוצה מציגות מתכונים ששייכים לאחת מהן (עוגות או עוגיות). רק ב"מאפיינים" צריך את שתיהן (מתוקים וגם חגים).</p>`
   });
   const body = $('.content');
   body.addEventListener('change', async e => {
@@ -1505,11 +1519,11 @@ const HELP = [
   ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן. כדי למצוא גם חלקי מילים, מסמנים "מצא גם חלק ממילה".</p>
     <p><b>לפי כמה רכיבים:</b> כותבים אותם עם פסיקים, למשל "תפוחי אדמה, קישוא וגזר". קודם מופיעים המתכונים שיש בהם הכול, ואחריהם מתכונים שיש בהם חלק, עם ציון מה חסר.</p>`],
   ['מילון מוצרים', `<p>בזכות המילון, "תפו״א" ו"תפוחי אדמה" נמצאים כאותו מוצר, ו"בצל" לא מוצא "אבקת מרק בצל". מוסיפים ומשנים שמות בהגדרות ← מילון מוצרים. המתכונים עצמם לא משתנים.</p>`],
-  ['סינון וקטגוריות', `<p>לוחצים על קטגוריה כדי לסמן אותה, ולוחצים שוב כדי לבטל. אפשר לסמן כמה:</p><ul>
-    <li>שתיים מאותה שורה, למשל עוף ובקר: מתכונים ששייכים לאחת מהן.</li>
-    <li>שתיים משורות שונות, למשל עוף ומרקים: רק מתכונים ששייכים לשתיהן.</li>
-    <li>בשורה "מאפיינים", למשל מתוקים וללא גלוטן: רק מתכונים ששייכים לשתיהן.</li></ul>
-    <p>המספר ליד כל קטגוריה מראה כמה מתכונים ממנה מתאימים לשאר הבחירות. מוסיפים, משנים ומעבירים קטגוריות בין קבוצות בהגדרות ← ניהול קטגוריות.</p>`],
+  ['סינון וקטגוריות', `<p>הכפתור "סינון" פותח רשימות. לוחצים על רשימה כדי לפתוח אותה, ומסמנים בה דבר אחד או כמה:</p><ul>
+    <li>שניים מאותה רשימה, למשל עוגות ועוגיות: מתכונים ששייכים לאחד מהם.</li>
+    <li>שניים מרשימות שונות, למשל מרקים ובשרי: רק מתכונים ששייכים לשניהם.</li>
+    <li>ברשימה "מאפיינים", למשל מתוקים וללא גלוטן: רק מתכונים ששייכים לכל מה שסומן.</li></ul>
+    <p>"הצגת המתכונים" בתחתית חוזר למסך הראשי. שם מופיע מה שסימנת, ולחיצה על ✕ מבטלת. המספר ליד כל קטגוריה מראה כמה מתכונים ממנה מתאימים לשאר הבחירות. מוסיפים, משנים ומעבירים קטגוריות בין רשימות בהגדרות ← ניהול קטגוריות.</p>`],
   ['דפדוף, הכנה ועריכה', `<ul>
     <li>לחיצה על שם מתכון פותחת אותו לקריאה.</li>
     <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא יורד לסוף הרשימה. לחיצה נוספת מבטלת את הסימון. "החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
@@ -1786,15 +1800,24 @@ appEl.innerHTML = '<div class="center-screen"><p class="muted">טוען…</p></
 loadTimers();
 phoneReady.then(() => watchAuth(() => { route(); askCopyOnce(); }));
 
+// A new version takes over by itself when nothing is in the middle; otherwise a button offers it.
+function newVersion() {
+  const h = location.hash || '#/';
+  const busy = (view && view.dirty && view.dirty()) || timers.length || document.querySelector('.modal-wrap')
+    || home.open || $('#q')?.value || !(h === '#/' || h === '#');
+  if (!busy) { location.reload(); return; }
+  if ($('.update-bar')) return;
+  const bar = document.createElement('div');
+  bar.className = 'update-bar';
+  bar.innerHTML = '<span>יש גרסה חדשה</span><button class="btn small">רענון</button>';
+  $('button', bar).onclick = () => location.reload();
+  document.body.appendChild(bar);
+}
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').then(reg => {
-    reg.addEventListener('updatefound', () => {
-      const nw = reg.installing;
-      nw && nw.addEventListener('statechange', () => {
-        if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-          toast('גרסה חדשה הותקנה. היא תופעל בפתיחה הבאה.', 4000);
-        }
-      });
-    });
+  const sw = navigator.serviceWorker;
+  let old = !!sw.controller;   // on the first visit there is nothing to replace
+  sw.addEventListener('controllerchange', () => { if (old) newVersion(); old = true; });
+  sw.register('./sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
   }).catch(e => console.warn('sw', e));
 }

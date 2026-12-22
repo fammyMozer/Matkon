@@ -1,4 +1,4 @@
-export const VERSION = '1.5.0';
+export const VERSION = '1.5.1';
 // The newest Android app. Raise it together with android/app/build.gradle.
 export const ANDROID_VERSION = '1.5.0';
 
@@ -22,9 +22,9 @@ export const firebaseConfig = {
 };
 
 export const DEFAULT_CATEGORIES = [
-  'מתוקים', 'חגים', 'בישול', 'אפייה', 'בקר', 'עוף', 'עוגות', 'עוגיות',
+  'מתוקים', 'חגים', 'בישול', 'אפייה', 'עוגות', 'עוגיות',
   'בצקים ולחמים', 'פשטידות', 'סלטים וממרחים', 'מרקים', 'רטבים', 'תבלינים',
-  'צמחוני', 'חלבי', 'ללא גלוטן'
+  'בשרי', 'חלבי', 'פרווה', 'צמחוני', 'ללא גלוטן'
 ];
 
 // Categories come in groups. Choosing two in one group shows recipes of either one
@@ -32,8 +32,7 @@ export const DEFAULT_CATEGORIES = [
 export const GROUPS = [
   { id: 'method', label: 'אופן הכנה', any: true, defaults: ['בישול', 'אפייה'] },
   { id: 'dish', label: 'סוג המאכל', any: true, defaults: ['עוגות', 'עוגיות', 'בצקים ולחמים', 'פשטידות', 'סלטים וממרחים', 'מרקים', 'רטבים', 'תבלינים'] },
-  { id: 'main', label: 'מרכיב עיקרי', any: true, defaults: ['עוף', 'בקר', 'חלבי'] },
-  { id: 'traits', label: 'מאפיינים', any: false, defaults: ['מתוקים', 'חגים', 'צמחוני', 'ללא גלוטן'] }
+  { id: 'traits', label: 'מאפיינים', any: false, defaults: ['מתוקים', 'חגים', 'בשרי', 'חלבי', 'פרווה', 'צמחוני', 'ללא גלוטן'] }
 ];
 // Offered in "צריך עוד", together with everything already written in a recipe.
 export const DEFAULT_TOOLS = ['קערה', 'קערה גדולה', 'תנור', 'מיקסר', 'מעבד מזון', 'סיר', 'סיר גדול', 'מחבת', 'תבנית', 'נייר אפייה', 'מיקרוגל', 'מטרפה', 'מערוך', 'משקל', 'בלנדר'];

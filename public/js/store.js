@@ -220,10 +220,13 @@ function startData() {
   }
 }
 
-// Lists saved before 1.5.0 do not know "ללא גלוטן" yet. Once a list is saved again, it is taken as it is.
+// Categories that were added to the app after a list was saved. Once the list is saved again, it is taken as it is.
+const CAT_VERSION = 3;
+const ADDED = { 2: ['ללא גלוטן'], 3: ['בשרי', 'פרווה'] };
 function withNewCategories(d) {
   if (!Array.isArray(d.categories)) return [...DEFAULT_CATEGORIES];
-  return d.catVersion >= 2 || d.categories.includes('ללא גלוטן') ? d.categories : [...d.categories, 'ללא גלוטן'];
+  const added = Object.entries(ADDED).filter(([v]) => (d.catVersion || 1) < v).flatMap(([, c]) => c);
+  return [...new Set([...d.categories, ...added])];
 }
 
 // ---------- recipes ----------
@@ -539,12 +542,18 @@ export async function restoreRecipes(list, { categories, groups, products }) {
 // ---------- categories ----------
 
 export function saveCategories(list, groups = {}) {
-  return settle(setDoc(settingsRef(), { categories: list, catVersion: 2, groups }, { merge: true }));
+  return settle(setDoc(settingsRef(), { categories: list, catVersion: CAT_VERSION, groups }, { merge: true }));
 }
 export const groupOf = c => {
   const id = state.settings.groups[c];
   return (GROUPS.find(g => g.id === id) || GROUPS.find(g => g.defaults.includes(c)) || GROUPS.find(g => !g.any)).id;
 };
+
+// The categories of a group: the built-in ones in their usual order, then the person's own.
+export function categoriesIn(g) {
+  const place = c => (g.defaults.includes(c) ? g.defaults.indexOf(c) : 999);
+  return state.settings.categories.filter(c => groupOf(c) === g.id).sort((a, b) => place(a) - place(b));
+}
 
 // ---------- tools and the product glossary ----------
 

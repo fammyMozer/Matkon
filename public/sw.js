@@ -1,6 +1,6 @@
 // Keeps the app's own files on the device, so it opens without internet.
 // The recipes themselves are kept offline by Firestore.
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 const CACHE = `matkon-${VERSION}`;
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
@@ -9,7 +9,7 @@ const FILES = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
