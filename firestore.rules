@@ -1,0 +1,105 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+    function isOwner() {
+      return signedIn() && myEmail() == 'adi.ruth.moz@gmail.com';
+    }
+    function myEntry() {
+      return /databases/$(database)/documents/allowed/$(myEmail());
+    }
+    function isAllowed() {
+      return signedIn() && (isOwner() || exists(myEntry()));
+    }
+    function isAdmin() {
+      return signedIn() && (isOwner() || (exists(myEntry()) && get(myEntry()).data.role == 'admin'));
+    }
+    // A recipe's link may only be empty or a web address.
+    function goodLink(recipe) {
+      return !('link' in recipe) || recipe.link == '' || recipe.link.matches('(?i)https?://.+');
+    }
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // Who may use the app. The main admin appoints and removes admins.
+    // Other admins may only add, rename and remove regular users.
+    match /allowed/{email} {
+      allow get: if signedIn() && (email == myEmail() || isAllowed());
+      allow list: if isAllowed();
+      allow create: if email == email.lower()
+        && ((isOwner() && request.resource.data.role in ['user', 'admin'])
+            || (isAdmin() && request.resource.data.role == 'user'));
+      allow update: if (isOwner() && request.resource.data.role in ['user', 'admin'])
+        || (isAdmin() && resource.data.role == 'user' && changed().hasOnly(['name']))
+        || (signedIn() && email == myEmail() && changed().hasOnly(['name']));
+      allow delete: if isOwner() || (isAdmin() && resource.data.role == 'user');
+    }
+
+    // The main admin's name, shown to everyone.
+    match /app/{docId} {
+      allow read: if isAllowed();
+      allow write: if isOwner();
+    }
+
+    // A recipe shared between several people: its members and its latest text.
+    // A member may add people or leave, but may not remove others.
+    match /shares/{shareId} {
+      allow read: if isAllowed() && myEmail() in resource.data.members;
+      allow create: if isAllowed()
+        && myEmail() in request.resource.data.members
+        && request.resource.data.lastBy == myEmail()
+        && goodLink(request.resource.data.content);
+      allow update: if isAllowed()
+        && myEmail() in resource.data.members
+        && goodLink(request.resource.data.content)
+        && (!changed().hasAny(['content', 'lastBy']) || request.resource.data.lastBy == myEmail())
+        && (request.resource.data.members.hasAll(resource.data.members)
+            || request.resource.data.members.toSet() == resource.data.members.toSet().difference([myEmail()].toSet()));
+    }
+
+    // Recipes and updates waiting for someone's answer. Only a person who really
+    // shares the recipe with the receiver may send it.
+    match /inbox/{email}/items/{itemId} {
+      function sharedWithReceiver(id) {
+        return get(/databases/$(database)/documents/shares/$(id)).data.members.hasAll([myEmail(), email]);
+      }
+      allow read, delete: if isAllowed() && email == myEmail();
+      allow create, update: if isAllowed()
+        && request.resource.data.fromEmail == myEmail()
+        && ((request.resource.data.type == 'all'
+              && itemId == 'a_' + myEmail()
+              && request.resource.data.items is list)
+            || (((request.resource.data.type == 'recipe' && itemId == 'r_' + request.resource.data.shareId)
+                  || (request.resource.data.type == 'update' && itemId == 'u_' + request.resource.data.shareId))
+                && request.resource.data.content is map
+                && goodLink(request.resource.data.content)
+                && sharedWithReceiver(request.resource.data.shareId)));
+    }
+
+    // Each person's own recipes, recycle bin and settings.
+    match /users/{uid} {
+      function isMe() {
+        return isAllowed() && request.auth.uid == uid;
+      }
+      allow read, write: if isMe();
+      match /recipes/{id} {
+        allow read, delete: if isMe();
+        allow create: if isMe() && goodLink(request.resource.data);
+        allow update: if isMe() && (goodLink(request.resource.data) || !changed().hasAny(['link']));
+      }
+      match /trash/{id} {
+        allow read, write: if isMe();
+      }
+      match /meta/{id} {
+        allow read, write: if isMe();
+      }
+    }
+  }
+}

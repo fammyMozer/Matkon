@@ -1,0 +1,572 @@
+// Data access: Firebase auth, user permissions, recipes and settings.
+import {
+  initializeApp, getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
+  signInWithCredential, reauthenticateWithPopup, getRedirectResult, onAuthStateChanged, signOut,
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache,
+  terminate, clearIndexedDbPersistence, waitForPendingWrites,
+  collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, query, where,
+  onSnapshot, writeBatch, serverTimestamp, arrayUnion, arrayRemove, increment
+} from './vendor/firebase.js';
+import { firebaseConfig, OWNER_EMAIL, DEFAULT_CATEGORIES } from './config.js';
+import { searchText, sortHe, safeLink } from './text.js';
+import { listBackups, readBackup, writeBackup } from './drive.js';
+import { isApp, app as phone, ask } from './native.js';
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+
+// ---------- the copy kept on this device ----------
+
+// 'keep' - recipes are kept on the device and open without internet.
+// 'none' - nothing is kept. null - this person was not asked yet on this device.
+export const deviceCopy = () => { try { return localStorage.getItem('deviceCopy'); } catch { return null; } };
+const keepsCopy = deviceCopy() !== 'none';
+if (!keepsCopy) dropCopyFiles();
+
+const db = initializeFirestore(app, {
+  localCache: keepsCopy ? persistentLocalCache({ tabManager: persistentMultipleTabManager() }) : memoryLocalCache()
+});
+
+// Removes what an earlier 'keep' left behind (also when another tab was still using it).
+async function dropCopyFiles() {
+  try {
+    (await indexedDB.databases()).filter(d => (d.name || '').startsWith('firestore/')).forEach(d => indexedDB.deleteDatabase(d.name));
+    localStorage.removeItem('recent');
+  } catch (e) { console.warn('device copy', e); }
+}
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+// Returns 'pending' when there are changes that did not reach the cloud yet.
+export async function setDeviceCopy(mode) {
+  if (mode === 'none' && keepsCopy) {
+    const synced = await Promise.race([waitForPendingWrites(db).then(() => true), wait(4000).then(() => false)]);
+    if (!synced) return 'pending';
+    localStorage.setItem('deviceCopy', mode);
+    stopAll();
+    await terminate(db);
+    await clearIndexedDbPersistence(db).catch(e => console.warn('device copy', e));
+    await dropCopyFiles();
+    return 'reload';
+  }
+  localStorage.setItem('deviceCopy', mode);
+  return keepsCopy === (mode === 'keep') ? 'done' : 'reload';
+}
+
+// A write is safe on the device at once and reaches the cloud when there is internet,
+// so nobody has to wait for it. Without a device copy it must reach the cloud now.
+async function settle(p) {
+  if (keepsCopy) {
+    p.catch(() => {});
+    return Promise.race([p, wait(navigator.onLine ? 5000 : 0)]);
+  }
+  return Promise.race([p, wait(12000).then(() => { throw new Error('offline'); })]);
+}
+
+export const state = {
+  user: null,          // Firebase user
+  email: '',
+  role: null,          // 'owner' | 'admin' | 'user' | null (no access)
+  recipes: new Map(),  // id -> recipe
+  settings: { categories: [...DEFAULT_CATEGORIES], theme: null, drive: null },
+  allowed: [],         // [{email, role, name}] for admins
+  profile: { name: '' },
+  inbox: [],           // items shared with me, waiting for an answer
+  ownerName: '',
+  ready: false,
+  settingsReady: false,
+  loadError: ''
+};
+
+const listeners = new Set();
+export function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
+// A copy, because a listener may add another one while this runs.
+function emit(what) { [...listeners].forEach(fn => fn(what)); }
+
+let unsubs = [];
+function stopAll() { unsubs.forEach(u => u()); unsubs = []; }
+
+// ---------- auth ----------
+
+export async function login() {
+  if (isApp) {
+    const { idToken } = await ask('signIn');
+    await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
+    return;
+  }
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    await signInWithPopup(auth, provider);
+  } catch (e) {
+    if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment')) {
+      await signInWithRedirect(auth, provider);
+    } else if (e && e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') {
+      throw e;
+    }
+  }
+}
+export function logout() {
+  if (isApp) { phone.autoBackup = false; ask('signOut').catch(() => {}); }
+  return signOut(auth);
+}
+
+export function watchAuth(cb) {
+  getRedirectResult(auth).catch(() => {});
+  return onAuthStateChanged(auth, async user => {
+    stopAll();
+    state.user = user;
+    state.email = user ? (user.email || '').toLowerCase() : '';
+    state.role = null;
+    state.recipes = new Map();
+    state.settings = { categories: [...DEFAULT_CATEGORIES], theme: null, drive: null };
+    state.settingsReady = false;
+    state.inbox = [];
+    state.allowed = [];
+    driveToken = null;
+    state.ready = false;
+    state.loadError = '';
+    if (user) {
+      state.role = await resolveRole(state.email);
+      if (state.role) startData();
+    }
+    cb(user);
+  });
+}
+
+async function resolveRole(email) {
+  if (email === OWNER_EMAIL) return 'owner';
+  try {
+    const snap = await getDoc(doc(db, 'allowed', email));
+    if (snap.exists()) return snap.data().role === 'admin' ? 'admin' : 'user';
+  } catch (e) { /* no permission means no access */ }
+  return null;
+}
+
+export const isAdmin = () => state.role === 'owner' || state.role === 'admin';
+
+// ---------- live data ----------
+
+function userCol(name) { return collection(db, 'users', state.user.uid, name); }
+function settingsRef() { return doc(db, 'users', state.user.uid, 'meta', 'settings'); }
+
+function startData() {
+  emptyOldTrash().catch(e => console.warn('trash', e));
+  setDoc(doc(db, 'users', state.user.uid), {
+    email: state.email, lastSeen: serverTimestamp()
+  }, { merge: true }).catch(() => {});
+
+  unsubs.push(onSnapshot(doc(db, 'users', state.user.uid), snap => {
+    const d = snap.exists() ? snap.data() : {};
+    if (!d.name && state.user.displayName) {
+      setDoc(doc(db, 'users', state.user.uid), { name: state.user.displayName }, { merge: true }).catch(() => {});
+    }
+    state.profile = { name: d.name || state.user.displayName || '' };
+    if (state.role === 'owner' && state.profile.name && state.profile.name !== state.ownerName) {
+      setDoc(doc(db, 'app', 'owner'), { name: state.profile.name }, { merge: true }).catch(() => {});
+    }
+    emit('profile');
+  }, err => console.error(err)));
+
+  unsubs.push(onSnapshot(userCol('recipes'), snap => {
+    snap.docChanges().forEach(ch => {
+      if (ch.type === 'removed') state.recipes.delete(ch.doc.id);
+      else {
+        const r = { id: ch.doc.id, ...ch.doc.data() };
+        r._search = searchText(r);
+        state.recipes.set(ch.doc.id, r);
+      }
+    });
+    state.ready = true;
+    state.loadError = '';
+    emit('recipes');
+  }, err => { console.error(err); state.loadError = err.code || 'unknown'; state.ready = true; emit('error'); }));
+
+  unsubs.push(onSnapshot(settingsRef(), snap => {
+    const d = snap.exists() ? snap.data() : {};
+    state.settings = {
+      categories: Array.isArray(d.categories) ? d.categories : [...DEFAULT_CATEGORIES],
+      theme: d.theme || null,
+      drive: d.drive || null
+    };
+    state.settingsReady = true;
+    emit('settings');
+  }, err => console.error(err)));
+
+  unsubs.push(onSnapshot(doc(db, 'app', 'owner'), snap => {
+    state.ownerName = snap.exists() ? snap.data().name || '' : '';
+  }, () => {}));
+
+  unsubs.push(onSnapshot(collection(db, 'inbox', state.email, 'items'), snap => {
+    state.inbox = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || b.createdAt || 0) - (a.createdAt?.seconds || a.createdAt || 0));
+    emit('inbox');
+  }, err => console.error(err)));
+
+  {
+    unsubs.push(onSnapshot(collection(db, 'allowed'), snap => {
+      state.allowed = snap.docs.map(d => ({ email: d.id, ...d.data() }))
+        .sort((a, b) => a.email.localeCompare(b.email));
+      emit('allowed');
+    }, err => console.error(err)));
+  }
+}
+
+// ---------- recipes ----------
+
+export function sortedRecipes() {
+  return [...state.recipes.values()].sort((a, b) => sortHe(a.title || '', b.title || ''));
+}
+
+function cleanRecipe(r) {
+  return {
+    title: (r.title || '').trim(),
+    source: (r.source || '').trim(),
+    link: safeLink(r.link) || '',
+    yield: (r.yield || '').trim(),
+    notes: (r.notes || '').trim(),
+    categories: [...new Set(r.categories || [])],
+    sections: (r.sections || []).map(s => ({
+      title: (s.title || '').trim(),
+      ingredients: (s.ingredients || []).map(x => x.trim()).filter(Boolean),
+      steps: (s.steps || []).map(x => x.trim()).filter(Boolean)
+    })).filter(s => s.title || s.ingredients.length || s.steps.length)
+  };
+}
+
+// ---------- shared recipes ----------
+
+// The part of a recipe that is shared. Categories and notes stay personal.
+export function contentOf(r) {
+  const c = cleanRecipe(r);
+  return { title: c.title, source: c.source, link: c.link, yield: c.yield, sections: c.sections };
+}
+export function contentHash(content) {
+  const s = JSON.stringify(content);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return String(h >>> 0);
+}
+export const isChangedLocally = r => !!r.shareId && !!r.baseHash && contentHash(contentOf(r)) !== r.baseHash;
+const me = () => ({ fromEmail: state.email, fromName: state.profile.name || state.user.displayName || state.email });
+export const appUsers = () => [
+  ...(state.email === OWNER_EMAIL ? [] : [{ email: OWNER_EMAIL, name: state.ownerName || '' }]),
+  ...state.allowed.filter(u => u.email !== state.email)
+];
+export const isAppUser = email => email === OWNER_EMAIL || state.allowed.some(u => u.email === email);
+
+async function tellMembers(shareId, content) {
+  const ref = doc(db, 'shares', shareId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  await updateDoc(ref, { content, version: increment(1), updatedAt: serverTimestamp(), lastBy: state.email });
+  const others = (snap.data().members || []).filter(m => m !== state.email);
+  await Promise.all(others.map(m => setDoc(doc(db, 'inbox', m, 'items', `u_${shareId}`), {
+    type: 'update', shareId, title: content.title, content, ...me(), createdAt: serverTimestamp()
+  })));
+}
+
+export async function saveRecipe(r) {
+  const data = { ...cleanRecipe(r), updatedAt: serverTimestamp() };
+  const content = contentOf(r);
+  const hash = contentHash(content);
+  if (r.id) {
+    const before = state.recipes.get(r.id);
+    const shareId = before && before.shareId;
+    const changed = before && contentHash(contentOf(before)) !== hash;
+    if (shareId && changed) data.baseHash = hash;
+    await settle(updateDoc(doc(db, 'users', state.user.uid, 'recipes', r.id), data));
+    if (shareId && changed) tellMembers(shareId, content).catch(e => console.error('share update', e));
+    return r.id;
+  }
+  data.createdAt = serverTimestamp();
+  const ref = doc(userCol('recipes'));
+  await settle(setDoc(ref, data));
+  return ref.id;
+}
+
+// Share one recipe with another user of the app.
+export async function shareRecipe(r, toEmail) {
+  const to = toEmail.toLowerCase();
+  const content = contentOf(r);
+  let shareId = r.shareId;
+  if (!shareId) {
+    const ref = doc(collection(db, 'shares'));
+    shareId = ref.id;
+    await setDoc(ref, { members: [state.email, to], content, version: 1, updatedAt: serverTimestamp(), lastBy: state.email });
+    await updateDoc(doc(db, 'users', state.user.uid, 'recipes', r.id), { shareId, baseHash: contentHash(content) });
+  } else {
+    await updateDoc(doc(db, 'shares', shareId), { members: arrayUnion(to) });
+  }
+  await setDoc(doc(db, 'inbox', to, 'items', `r_${shareId}`), {
+    type: 'recipe', shareId, title: content.title, content, categories: r.categories || [], ...me(), createdAt: serverTimestamp()
+  });
+}
+
+// Share all my recipes with another user of the app.
+export async function shareAll(toEmail, onProgress) {
+  const to = toEmail.toLowerCase();
+  const list = [...state.recipes.values()];
+  const items = [];
+  for (let i = 0; i < list.length; i += 200) {
+    const batch = writeBatch(db);
+    list.slice(i, i + 200).forEach(r => {
+      const content = contentOf(r);
+      let shareId = r.shareId;
+      if (!shareId) {
+        const ref = doc(collection(db, 'shares'));
+        shareId = ref.id;
+        batch.set(ref, { members: [state.email, to], content, version: 1, updatedAt: serverTimestamp(), lastBy: state.email });
+        batch.update(doc(db, 'users', state.user.uid, 'recipes', r.id), { shareId, baseHash: contentHash(content) });
+      } else {
+        batch.update(doc(db, 'shares', shareId), { members: arrayUnion(to) });
+      }
+      items.push({ shareId, content, categories: r.categories || [] });
+    });
+    await batch.commit();
+    onProgress && onProgress(Math.min(i + 200, list.length), list.length);
+  }
+  await setDoc(doc(db, 'inbox', to, 'items', `a_${state.email}`), {
+    type: 'all', count: items.length, items, ...me(), createdAt: serverTimestamp()
+  });
+  return items.length;
+}
+
+const byShare = shareId => [...state.recipes.values()].find(r => r.shareId === shareId);
+
+async function addCategories(cats) {
+  const missing = (cats || []).filter(c => c && !state.settings.categories.includes(c));
+  if (missing.length) await saveCategories([...state.settings.categories, ...missing]);
+}
+
+// A newer update waiting for the same shared recipe replaces its older text.
+const pendingUpdate = shareId => state.inbox.find(x => x.type === 'update' && x.shareId === shareId);
+const dropUpdate = shareId => {
+  const u = pendingUpdate(shareId);
+  return u ? deleteDoc(doc(db, 'inbox', state.email, 'items', u.id)) : null;
+};
+
+export async function acceptItem(item) {
+  const itemRef = doc(db, 'inbox', state.email, 'items', item.id);
+  if (item.type === 'recipe' && pendingUpdate(item.shareId)) item = { ...item, content: pendingUpdate(item.shareId).content };
+  if (item.type === 'all') item = { ...item, items: item.items.map(x => (pendingUpdate(x.shareId) ? { ...x, content: pendingUpdate(x.shareId).content } : x)) };
+  // Only plain, checked content enters the recipe book.
+  if (item.content) item = { ...item, content: contentOf(item.content) };
+  if (item.type === 'all') item = { ...item, items: item.items.map(x => ({ ...x, content: contentOf(x.content) })) };
+  if (item.type === 'recipe' || item.type === 'update') {
+    const local = byShare(item.shareId);
+    if (local && item.type === 'update') {
+      await updateDoc(doc(db, 'users', state.user.uid, 'recipes', local.id), {
+        ...item.content, baseHash: contentHash(item.content), updatedAt: serverTimestamp()
+      });
+    } else if (!local) {
+      await addCategories(item.categories);
+      await setDoc(doc(userCol('recipes')), {
+        ...item.content, categories: item.categories || [], notes: '', shareId: item.shareId,
+        baseHash: contentHash(item.content), createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+      });
+    }
+  } else if (item.type === 'all') {
+    const fresh = item.items.filter(x => !byShare(x.shareId));
+    await addCategories([...new Set(fresh.flatMap(x => x.categories || []))]);
+    for (let i = 0; i < fresh.length; i += 400) {
+      const batch = writeBatch(db);
+      fresh.slice(i, i + 400).forEach(x => batch.set(doc(userCol('recipes')), {
+        ...x.content, categories: x.categories || [], notes: '', shareId: x.shareId,
+        baseHash: contentHash(x.content), createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+      }));
+      await batch.commit();
+    }
+  }
+  const ids = item.type === 'all' ? item.items.map(x => x.shareId) : item.type === 'recipe' ? [item.shareId] : [];
+  await Promise.all(ids.map(dropUpdate));
+  await deleteDoc(itemRef);
+}
+
+export async function declineItem(item) {
+  await deleteDoc(doc(db, 'inbox', state.email, 'items', item.id));
+  // Turning down a new recipe also stops its future updates.
+  const ids = item.type === 'recipe' ? [item.shareId] : item.type === 'all' ? item.items.map(x => x.shareId) : [];
+  await Promise.all(ids.filter(id => !byShare(id)).map(dropUpdate));
+  for (let i = 0; i < ids.length; i += 400) {
+    const batch = writeBatch(db);
+    ids.slice(i, i + 400).filter(id => !byShare(id)).forEach(id => batch.update(doc(db, 'shares', id), { members: arrayRemove(state.email) }));
+    await batch.commit().catch(e => console.warn('leave share', e));
+  }
+}
+
+// ---------- recycle bin ----------
+
+export const TRASH_DAYS = 30;
+const plain = r => { const { id, _search, deletedAt, ...data } = r; return data; };
+
+// A deleted recipe waits in the recycle bin before it is really gone.
+export function deleteRecipe(id) {
+  const r = state.recipes.get(id);
+  const batch = writeBatch(db);
+  if (r) batch.set(doc(userCol('trash'), id), { ...plain(r), deletedAt: Date.now() });
+  batch.delete(doc(userCol('recipes'), id));
+  return settle(batch.commit());
+}
+export function watchTrash(cb) {
+  return onSnapshot(userCol('trash'), snap => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => b.deletedAt - a.deletedAt)), err => { console.error(err); cb(null); });
+}
+export function restoreFromTrash(r) {
+  const data = plain(r);
+  if (data.shareId && byShare(data.shareId)) { delete data.shareId; delete data.baseHash; }
+  const batch = writeBatch(db);
+  batch.set(doc(userCol('recipes'), r.id), data);
+  batch.delete(doc(userCol('trash'), r.id));
+  return settle(batch.commit());
+}
+export function deleteForever(id) { return settle(deleteDoc(doc(userCol('trash'), id))); }
+async function emptyOldTrash() {
+  const old = await getDocs(query(userCol('trash'), where('deletedAt', '<', Date.now() - TRASH_DAYS * 86400000)));
+  if (old.empty) return;
+  const batch = writeBatch(db);
+  old.docs.slice(0, 400).forEach(d => batch.delete(d.ref));
+  await batch.commit();
+}
+
+// ---------- backup in Google Drive ----------
+
+let driveToken = null;   // {token, until} - kept only while the app is open
+
+// Must be called from a tap: Google may open a small window.
+async function getDriveToken() {
+  if (isApp) {
+    try { return (await ask('driveToken')).token; } catch (e) {
+      throw Object.assign(e, { code: e.code === 'app/no-permission' ? 'drive/no-permission' : e.code });
+    }
+  }
+  if (driveToken && driveToken.until > Date.now()) return driveToken.token;
+  const provider = new GoogleAuthProvider();
+  provider.addScope('https://www.googleapis.com/auth/drive.file');
+  provider.setCustomParameters({ login_hint: state.email });
+  const res = await reauthenticateWithPopup(state.user, provider);
+  const token = GoogleAuthProvider.credentialFromResult(res)?.accessToken;
+  if (!token) throw Object.assign(new Error('no token'), { code: 'drive/no-permission' });
+  driveToken = { token, until: Date.now() + 50 * 60000 };
+  return token;
+}
+async function withDrive(fn) {
+  const token = await getDriveToken();
+  try { return await fn(token); } catch (e) {
+    if (e.code === 'drive/expired' || e.code === 'drive/no-permission') driveToken = null;
+    throw e;
+  }
+}
+
+function backupData() {
+  const recipes = [...state.recipes.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(r => ({
+    id: r.id, ...cleanRecipe(r), ...(r.shareId ? { shareId: r.shareId, baseHash: r.baseHash || '' } : {})
+  }));
+  return { app: 'Matkon', format: 1, categories: state.settings.categories, recipes };
+}
+const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
+
+// A backup is due when a day has passed since the last one and something changed.
+export function backupDue() {
+  if (!state.ready || !state.settingsReady || !state.recipes.size) return false;
+  const d = state.settings.drive;
+  if (isApp) return !phone.autoBackup;   // there the phone does it by itself, once it is turned on
+  if (!d) return true;
+  // The phone app has looked after it in the last days.
+  if (d.auto && Date.now() - Date.parse(d.checked) < 4 * 86400000) return false;
+  return d.date !== today() && d.hash !== contentHash(backupData());
+}
+export async function backupNow() {
+  const token = await getDriveToken();
+  const data = backupData();
+  await withDrive(() => writeBackup(token, today(), { ...data, savedAt: new Date().toISOString() }));
+  await settle(setDoc(settingsRef(), { drive: { date: today(), hash: contentHash(data) } }, { merge: true }));
+  return data.recipes.length;
+}
+export const driveBackups = () => withDrive(listBackups);
+export async function openBackup(id) {
+  const data = await withDrive(t => readBackup(t, id));
+  if (data?.app !== 'Matkon' || !Array.isArray(data.recipes)) throw new Error('not a backup');
+  const missing = [], different = [];
+  data.recipes.forEach(b => {
+    const now = state.recipes.get(b.id) || (b.shareId && byShare(b.shareId));
+    if (!now) missing.push(b);
+    else if (JSON.stringify(cleanRecipe(now)) !== JSON.stringify(cleanRecipe(b))) different.push({ ...b, id: now.id });
+  });
+  return { categories: data.categories || [], missing, different };
+}
+// Recipes that are not in the backup are never touched.
+export async function restoreRecipes(list, categories) {
+  await addCategories([...new Set([...categories, ...list.flatMap(r => r.categories || [])])]);
+  for (let i = 0; i < list.length; i += 200) {
+    const batch = writeBatch(db);
+    list.slice(i, i + 200).forEach(r => {
+      batch.set(doc(userCol('recipes'), r.id), {
+        ...cleanRecipe(r), ...(r.shareId ? { shareId: r.shareId, baseHash: r.baseHash || '' } : {}), updatedAt: serverTimestamp()
+      }, { merge: true });
+      batch.delete(doc(userCol('trash'), r.id));
+    });
+    await batch.commit();
+  }
+}
+
+// ---------- categories ----------
+
+export function saveCategories(list) {
+  return setDoc(settingsRef(), { categories: list }, { merge: true });
+}
+
+async function updateRecipesInBatches(changes) {
+  for (let i = 0; i < changes.length; i += 400) {
+    const batch = writeBatch(db);
+    changes.slice(i, i + 400).forEach(([id, cats]) =>
+      batch.update(doc(db, 'users', state.user.uid, 'recipes', id), { categories: cats }));
+    await batch.commit();
+  }
+}
+
+export async function renameCategory(oldName, newName) {
+  const list = state.settings.categories.map(c => (c === oldName ? newName : c));
+  await saveCategories([...new Set(list)]);
+  const changes = [];
+  state.recipes.forEach(r => {
+    if ((r.categories || []).includes(oldName)) {
+      changes.push([r.id, [...new Set(r.categories.map(c => (c === oldName ? newName : c)))]]);
+    }
+  });
+  await updateRecipesInBatches(changes);
+}
+
+export async function removeCategory(name) {
+  await saveCategories(state.settings.categories.filter(c => c !== name));
+  const changes = [];
+  state.recipes.forEach(r => {
+    if ((r.categories || []).includes(name)) changes.push([r.id, r.categories.filter(c => c !== name)]);
+  });
+  await updateRecipesInBatches(changes);
+}
+
+// ---------- users ----------
+
+export function addAllowed(email, role, name) {
+  return setDoc(doc(db, 'allowed', email.trim().toLowerCase()), {
+    role, name: (name || '').trim(), addedBy: state.email, addedAt: serverTimestamp()
+  });
+}
+export function updateAllowed(email, data) {
+  return updateDoc(doc(db, 'allowed', email), data);
+}
+
+// ---------- my name and look ----------
+
+export async function saveMyName(name) {
+  name = name.trim();
+  await setDoc(doc(db, 'users', state.user.uid), { name }, { merge: true });
+  if (state.role === 'admin' || state.role === 'user') {
+    await updateDoc(doc(db, 'allowed', state.email), { name }).catch(() => {});
+  }
+}
+export function saveTheme(theme) {
+  return setDoc(settingsRef(), { theme }, { merge: true });
+}
+export function removeAllowed(email) { return deleteDoc(doc(db, 'allowed', email)); }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="icon_background">#B5532F</color>
+    <style name="Theme.Matkon" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#B5532F</item>
+        <item name="android:windowBackground">#FBF8F3</item>
+        <item name="android:statusBarColor">#FBF8F3</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

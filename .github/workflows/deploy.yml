@@ -1,0 +1,77 @@
+name: Publish Matkon
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Is this version already published?
+        id: check
+        run: |
+          VERSION=$(grep -oP 'appVersion = "\K[^"]+' android/app/build.gradle)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          if gh release view "v$VERSION" > /dev/null 2>&1; then echo "new=no" >> "$GITHUB_OUTPUT"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
+      - name: Check the settings
+        if: steps.check.outputs.new == 'yes'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::Secret KEYSTORE_BASE64 is missing"; exit 1; }
+          [ -n "$KEYSTORE_PASSWORD" ] || { echo "::error::Secret KEYSTORE_PASSWORD is missing"; exit 1; }
+          [ -f google-services.json ] || { echo "::error::google-services.json is missing"; exit 1; }
+          grep -q '"com.matkon.app"' google-services.json || { echo "::error::google-services.json is not for com.matkon.app"; exit 1; }
+          cp google-services.json android/app/google-services.json
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+      - uses: actions/setup-java@v5
+        if: steps.check.outputs.new == 'yes'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        if: steps.check.outputs.new == 'yes'
+        with:
+          gradle-version: '8.11.1'
+      - name: Build
+        if: steps.check.outputs.new == 'yes'
+        working-directory: android
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease
+      - name: Publish
+        if: steps.check.outputs.new == 'yes'
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk Matkon.apk
+          gh release create "v$VERSION" Matkon.apk --latest --title "Matkon $VERSION" --notes "Matkon $VERSION"

@@ -1,0 +1,1589 @@
+import { VERSION, ANDROID_VERSION, APK_URL, OWNER_EMAIL, APP_URL, INSTALL_URL, EMAILJS } from './config.js';
+import {
+  isApp, isAndroidBrowser, app as phone, ready as phoneReady, ask, setAutoBackup, keepScreenOn, setBars, setAlarm, cancelAlarm, Recognition
+} from './native.js';
+import {
+  state, onChange, login, logout, watchAuth, isAdmin, sortedRecipes, saveRecipe,
+  deleteRecipe, saveCategories, renameCategory, removeCategory, addAllowed,
+  updateAllowed, removeAllowed, saveMyName, saveTheme,
+  shareRecipe, shareAll, acceptItem, declineItem, appUsers, isAppUser, isChangedLocally, contentOf,
+  deviceCopy, setDeviceCopy, TRASH_DAYS, watchTrash, restoreFromTrash, deleteForever,
+  backupDue, backupNow, driveBackups, openBackup, restoreRecipes
+} from './store.js';
+import { esc, ingredientHtml, matches, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, recipesToText } from './text.js';
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const appEl = $('#app');
+
+// ---------- small UI helpers ----------
+
+function toast(msg, ms = 2600) {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add('show'), 10);
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, ms);
+}
+
+// buttons: [{label, value, kind}] ; resolves with the value of the pressed button
+function modal({ title = '', text = '', buttons = [], input = null }) {
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        ${title ? `<h2>${esc(title)}</h2>` : ''}
+        ${text ? `<p>${esc(text)}</p>` : ''}
+        ${input ? `<input class="field" type="${input.type || 'text'}" value="${esc(input.value || '')}" placeholder="${esc(input.placeholder || '')}" dir="auto">` : ''}
+        <div class="modal-actions">
+          ${buttons.map((b, i) => `<button class="btn ${b.kind || ''}" data-i="${i}">${esc(b.label)}</button>`).join('')}
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const inp = $('input', wrap);
+    if (inp) { inp.focus(); inp.select(); }
+    const done = v => { wrap.remove(); resolve(v); };
+    wrap.addEventListener('click', e => {
+      if (e.target === wrap) return done(null);
+      const b = e.target.closest('button[data-i]');
+      if (!b) return;
+      const btn = buttons[+b.dataset.i];
+      if (inp && btn.value === true) return done(inp.value.trim());
+      done(btn.value);
+    });
+    if (inp) inp.addEventListener('keydown', e => { if (e.key === 'Enter') done(inp.value.trim()); });
+  });
+}
+const confirmBox = (title, text, yes = 'אישור', kind = 'primary') =>
+  modal({ title, text, buttons: [{ label: yes, value: true, kind }, { label: 'ביטול', value: false }] });
+const promptBox = (title, value = '', placeholder = '') =>
+  modal({ title, input: { value, placeholder }, buttons: [{ label: 'אישור', value: true, kind: 'primary' }, { label: 'ביטול', value: null }] });
+
+function autoGrow(el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; }
+
+// ---------- screen-awake lock (cooking mode) ----------
+
+let wakeLock = null;
+let wantWake = false;
+async function keepAwake(on) {
+  if (isApp) { if (on !== wantWake) keepScreenOn(on); wantWake = on; return; }
+  wantWake = on;
+  try {
+    if (on && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+      if (!wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } else if (!on && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch (e) { console.warn('wake lock', e); }
+}
+document.addEventListener('visibilitychange', () => { if (wantWake) keepAwake(true); });
+
+// ---------- install as an app ----------
+
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installEvent = e;
+  const h = location.hash || '#/';
+  if (h === '#/' || h === '#' || h === '#/settings') route();
+});
+window.addEventListener('appinstalled', () => { installEvent = null; toast('האפליקציה הותקנה'); });
+async function doInstall() {
+  if (!installEvent) return;
+  installEvent.prompt();
+  await installEvent.userChoice;
+  installEvent = null;
+  route();
+}
+const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+function installBar() {
+  if (isApp) return phone.version && newer(ANDROID_VERSION, phone.version)
+    ? `<div class="install-bar"><span>יש גרסה חדשה של אפליקציית Matkon</span><span><a class="btn primary small" href="${APK_URL}" target="_blank">עדכון</a></span></div>` : '';
+  if (localStorage.getItem('hideInstall') === '1') return '';
+  if (isAndroidBrowser) return `<div class="install-bar"><span>יש אפליקציה של Matkon לטלפון, עם גיבוי יומי אוטומטי</span><span><a class="btn primary small" href="${INSTALL_URL}">התקנה</a> <button class="btn small" data-hide-install>לא עכשיו</button></span></div>`;
+  return installEvent ? '<div class="install-bar"><span>אפשר להתקין את Matkon כאפליקציה במחשב</span><span><button class="btn primary small" data-install>התקנה</button> <button class="btn small" data-hide-install>לא עכשיו</button></span></div>' : '';
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-install]')) doInstall();
+  if (e.target.closest('[data-hide-install]')) { localStorage.setItem('hideInstall', '1'); e.target.closest('.install-bar').remove(); }
+});
+
+// ---------- recent ----------
+
+function getRecent() { try { return JSON.parse(localStorage.getItem('recent') || '[]'); } catch { return []; } }
+function pushRecent(id) {
+  const list = [id, ...getRecent().filter(x => x !== id)].slice(0, 6);
+  try { localStorage.setItem('recent', JSON.stringify(list)); } catch { /* ignore */ }
+}
+
+// ---------- look: light / dark mode and main color ----------
+
+const PALETTE = {
+  terracotta: { label: 'כתום', light: ['#b5532f', '#f6e3d9'], dark: ['#e07a52', '#3d2a21'] },
+  olive: { label: 'ירוק', light: ['#4f7a3a', '#e3eddb'], dark: ['#8fc472', '#26331f'] },
+  blue: { label: 'כחול', light: ['#2f62b5', '#dde6f6'], dark: ['#7aa5ec', '#1f2a3d'] },
+  purple: { label: 'סגול', light: ['#7a4bb0', '#ebe0f5'], dark: ['#b48ce6', '#2f2440'] },
+  rose: { label: 'ורוד', light: ['#b5406f', '#f6dde7'], dark: ['#e882ab', '#3d2130'] },
+  teal: { label: 'טורקיז', light: ['#1f7f80', '#d6eeee'], dark: ['#5fc4c4', '#1a3333'] }
+};
+const DEFAULT_THEME = { mode: 'system', color: 'terracotta' };
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+let theme = (() => { try { return { ...DEFAULT_THEME, ...JSON.parse(localStorage.getItem('theme') || '{}') }; } catch { return { ...DEFAULT_THEME }; } })();
+
+function applyTheme(t) {
+  theme = { ...DEFAULT_THEME, ...(t || {}) };
+  if (!PALETTE[theme.color]) theme.color = DEFAULT_THEME.color;
+  const root = document.documentElement;
+  if (theme.mode === 'system') delete root.dataset.mode; else root.dataset.mode = theme.mode;
+  const dark = theme.mode === 'dark' || (theme.mode === 'system' && darkQuery.matches);
+  const [accent, soft] = PALETTE[theme.color][dark ? 'dark' : 'light'];
+  root.style.setProperty('--accent', accent);
+  root.style.setProperty('--accent-soft', soft);
+  root.style.setProperty('--accent-text', dark ? '#1b1715' : '#ffffff');
+  const meta = document.querySelector('meta[name=theme-color]');
+  if (meta) meta.content = dark ? '#1b1715' : PALETTE[theme.color].light[0];
+  setBars(dark ? '#1b1715' : '#fbf7f2', dark);
+  try { localStorage.setItem('theme', JSON.stringify(theme)); } catch { /* ignore */ }
+}
+darkQuery.addEventListener('change', () => applyTheme(theme));
+applyTheme(theme);
+
+// ---------- invitations ----------
+
+function inviteText(toName, fromName, email) {
+  const subject = 'הוזמנת ל־Matkon';
+  const body = [
+    toName ? `היי ${toName},` : 'היי,',
+    '',
+    `${fromName || 'מנהל/ת האפליקציה'} הוסיף/ה אותך ל־Matkon. כל המתכונים במקום אחד, עם חיפוש לפי שם או רכיב ומצב הכנה נוח למטבח.`,
+    '',
+    'איך מתחילים:',
+    `1. פותחים בטלפון את הקישור: ${INSTALL_URL}`,
+    '2. מורידים ומתקינים את האפליקציה, לפי ההסבר שבדף.',
+    `3. נכנסים עם חשבון ה־Google של הכתובת הזו: ${email}`,
+    '',
+    `אפשר להיכנס גם מהמחשב: ${APP_URL}`,
+    '',
+    'בתיאבון!',
+    fromName || ''
+  ].join('\n');
+  return { subject, body };
+}
+
+async function sendInvite(u) {
+  const from = state.profile.name || '';
+  const { subject, body } = inviteText(u.name, from, u.email);
+  if (EMAILJS.serviceId && EMAILJS.templateId && EMAILJS.publicKey) {
+    try {
+      const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          service_id: EMAILJS.serviceId, template_id: EMAILJS.templateId, user_id: EMAILJS.publicKey,
+          template_params: {
+            to_email: u.email, to_name: u.name || '', from_name: from, subject, message: body,
+            message_html: rtlHtml(body), app_link: APP_URL
+          }
+        })
+      });
+      if (res.ok) { toast('ההזמנה נשלחה'); return; }
+      console.warn('emailjs', res.status, await res.text());
+    } catch (e) { console.warn('emailjs', e); }
+    toast('השליחה האוטומטית לא הצליחה. נפתחת אפליקציית המייל.');
+  }
+  openMail(u.email, subject, body);
+}
+
+
+// ---------- mail helpers (right-to-left) ----------
+
+// Plain-text mail: each line is wrapped in right-to-left marks, so Hebrew mixed
+// with English and numbers keeps its word order in any mail app.
+const RLE = '\u202B', PDF = '\u202C';
+const rtlText = text => text.split('\n').map(l => (l ? RLE + l + PDF : l)).join('\n');
+const rtlHtml = text => `<div dir="rtl" style="direction:rtl;text-align:right;font-family:Arial,sans-serif;font-size:15px;line-height:1.6">${esc(text).replace(/\n/g, '<br>')}</div>`;
+function openMail(to, subject, body) {
+  location.href = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(rtlText(body))}`;
+}
+
+function recipeAsText(r) {
+  const lines = [r.title];
+  if (r.source) lines.push(r.source);
+  if (r.yield) lines.push(`כמות: ${r.yield}`);
+  (r.sections || []).forEach(s => {
+    lines.push('');
+    if (s.title) lines.push(`${s.title}:`);
+    if ((s.ingredients || []).length) { if (!s.title) lines.push('מצרכים:'); s.ingredients.forEach(x => lines.push(`- ${x}`)); }
+    if ((s.steps || []).length) { lines.push(''); if (!s.title || s.ingredients?.length) lines.push('אופן ההכנה:'); s.steps.forEach((x, i) => lines.push(`${i + 1}. ${x}`)); }
+  });
+  if (r.link) { lines.push(''); lines.push(`מקור: ${r.link}`); }
+  lines.push('', '', `נשלח מ־Matkon: ${APP_URL}`);
+  return lines.join('\n');
+}
+
+// ---------- sharing ----------
+
+// r: a recipe, or null to share all recipes
+async function openShare(r) {
+  const users = appUsers();
+  const label = u => u.name || u.email;
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+    <h2>${r ? `שיתוף "${esc(r.title)}"` : 'שיתוף כל המתכונים'}</h2>
+    ${users.length ? `<p class="muted small">משתמשי Matkon:</p><div class="chips wrap">${users.map(u => `<button class="chip" data-to="${esc(u.email)}">${esc(label(u))}</button>`).join('')}</div>` : ''}
+    ${r ? `<p class="muted small">או כתובת מייל:</p><input class="field" type="email" dir="ltr" placeholder="name@gmail.com">` : ''}
+    <p class="muted small" id="share-state"></p>
+    <div class="modal-actions">${r ? '<button class="btn primary" data-send>שליחה</button>' : ''}<button class="btn" data-close>סגירה</button></div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  const send = async email => {
+    email = (email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('כתובת המייל לא תקינה');
+    if (email === state.email) return toast('זו הכתובת שלך');
+    const who = users.find(u => u.email === email);
+    const st = $('#share-state', wrap);
+    $$('button', wrap).forEach(b => { b.disabled = true; });
+    try {
+      if (!r) {
+        if (!isAppUser(email)) { toast('אפשר לשתף את כל המתכונים רק עם משתמשי Matkon'); return; }
+        const n = await shareAll(email, (d, t) => { st.textContent = `מכין ${d} מתוך ${t}…`; });
+        close();
+        toast(`${n} מתכונים נשלחו ל${who ? '־' + label(who) : '־' + email}. הם יתווספו אצלו/ה אחרי אישור.`, 4000);
+      } else if (isAppUser(email)) {
+        await shareRecipe(r, email);
+        close();
+        toast(`המתכון נשלח ל־${who ? label(who) : email}. הוא יתווסף אצלו/ה אחרי אישור.`, 3500);
+      } else {
+        close();
+        if (await confirmBox('שליחה במייל', `${email} עוד לא משתמש/ת ב־Matkon. לשלוח את המתכון כטקסט במייל?`, 'שליחה במייל')) {
+          openMail(email, `מתכון: ${r.title}`, recipeAsText(r));
+        }
+      }
+    } catch (e) {
+      console.error(e);
+      toast('השיתוף לא הצליח. בדקו את החיבור ונסו שוב.');
+    } finally {
+      $$('button', wrap).forEach(b => { b.disabled = false; });
+    }
+  };
+  wrap.addEventListener('click', e => {
+    if (e.target === wrap || e.target.closest('[data-close]')) return close();
+    const chip = e.target.closest('[data-to]');
+    if (chip) return send(chip.dataset.to);
+    if (e.target.closest('[data-send]')) send($('input', wrap).value);
+  });
+}
+
+// ---------- inbox: recipes and updates shared with me ----------
+
+function changesHtml(oldC, newC) {
+  const rows = [];
+  const lines = c => (c.sections || []).flatMap(s => [...(s.title ? [`[${s.title}]`] : []), ...s.ingredients, ...s.steps]);
+  if ((oldC.title || '') !== (newC.title || '')) rows.push(`<li class="del">${esc(oldC.title)}</li><li class="add">${esc(newC.title)}</li>`);
+  ['source', 'yield', 'link'].forEach(k => { if ((oldC[k] || '') !== (newC[k] || '')) rows.push(`${oldC[k] ? `<li class="del">${esc(oldC[k])}</li>` : ''}${newC[k] ? `<li class="add">${esc(newC[k])}</li>` : ''}`); });
+  const a = lines(oldC), b = lines(newC);
+  const setA = new Set(a), setB = new Set(b);
+  a.filter(x => !setB.has(x)).forEach(x => rows.push(`<li class="del">${esc(x)}</li>`));
+  b.filter(x => !setA.has(x)).forEach(x => rows.push(`<li class="add">${esc(x)}</li>`));
+  return rows.length ? `<ul class="diff">${rows.join('')}</ul>` : '<p class="muted small">אין הבדל בתוכן.</p>';
+}
+
+function renderInbox() {
+  const local = id => [...state.recipes.values()].find(r => r.shareId === id);
+  // An update to a recipe that is still waiting to be added is folded into that offer.
+  const offered = new Set(state.inbox.flatMap(x => (x.type === 'recipe' ? [x.shareId] : x.type === 'all' ? x.items.map(y => y.shareId) : [])));
+  const items = state.inbox.filter(x => !(x.type === 'update' && offered.has(x.shareId) && !local(x.shareId)));
+  shell({
+    back: '#/',
+    title: 'הודעות',
+    body: items.length ? items.map(it => {
+      const from = `${esc(it.fromName || it.fromEmail)}</b> <bdi dir="ltr" class="muted small">${esc(it.fromEmail)}</bdi><b>`;
+      if (it.type === 'all') return `<div class="card" data-item="${esc(it.id)}">
+        <p><b>${from}</b> שיתף/ה איתך את כל המתכונים שלו/ה (<bdi>${it.count}</bdi>).</p>
+        <p class="muted small">מתכונים שכבר יש לך לא יתווספו פעמיים.</p>
+        <div class="row-btns"><button class="btn primary" data-accept>הוספת הכול</button><button class="btn" data-decline>לא תודה</button></div></div>`;
+      if (it.type === 'recipe') return `<div class="card" data-item="${esc(it.id)}">
+        <p><b>${from}</b> שיתף/ה איתך את המתכון <b>"${esc(it.title)}"</b>.</p>
+        <div class="row-btns"><button class="btn" data-view>הצגה</button><button class="btn primary" data-accept>הוספה</button><button class="btn" data-decline>לא תודה</button></div></div>`;
+      const mine = local(it.shareId);
+      return `<div class="card" data-item="${esc(it.id)}">
+        <p><b>${from}</b> עדכן/ה את המתכון <b>"${esc(it.title)}"</b>.</p>
+        ${mine && isChangedLocally(mine) ? '<p class="warn">שינית את המתכון הזה אצלך. העדכון יחליף את השינויים שלך. הקטגוריות וההערות שלך יישארו.</p>' : ''}
+        ${!mine ? '<p class="muted small">המתכון כבר לא נמצא אצלך. אישור יוסיף אותו מחדש.</p>' : ''}
+        <details><summary>מה השתנה?</summary>${changesHtml(mine ? contentOf(mine) : {}, it.content)}</details>
+        <div class="row-btns"><button class="btn primary" data-accept>עדכון</button><button class="btn" data-decline>להשאיר כמו שהוא</button></div></div>`;
+    }).join('') : '<p class="empty muted">אין הודעות חדשות.</p>'
+  });
+  $('.content').addEventListener('click', async e => {
+    const card = e.target.closest('[data-item]');
+    if (!card) return;
+    const it = state.inbox.find(x => x.id === card.dataset.item);
+    if (!it) return;
+    if (e.target.closest('[data-view]')) {
+      const w = document.createElement('div');
+      w.className = 'modal-wrap';
+      w.innerHTML = `<div class="modal preview"><article class="recipe">${recipeBody({ ...it.content, categories: [] })}</article><div class="modal-actions"><button class="btn primary">סגירה</button></div></div>`;
+      document.body.appendChild(w);
+      w.addEventListener('click', ev => { if (ev.target === w || ev.target.closest('button')) w.remove(); });
+      return;
+    }
+    const accept = e.target.closest('[data-accept]'), decline = e.target.closest('[data-decline]');
+    if (!accept && !decline) return;
+    $$('button', card).forEach(b => { b.disabled = true; });
+    try {
+      if (accept) { await acceptItem(it); toast(it.type === 'update' ? 'המתכון עודכן' : 'נוסף למתכונים שלך'); }
+      else { await declineItem(it); }
+    } catch (err) {
+      console.error(err);
+      toast('הפעולה לא הצליחה. נסו שוב.');
+      $$('button', card).forEach(b => { b.disabled = false; });
+    }
+  });
+}
+
+// ---------- timers ----------
+
+const timers = [];
+let tickHandle = null, alarmCtx = null, alarmLoop = null;
+const timersEl = document.createElement('div');
+timersEl.className = 'timers';
+document.body.appendChild(timersEl);
+
+function minutesLabel(m) {
+  if (m < 1) return `${Math.round(m * 60)} שניות`;
+  if (m % 60 === 0 && m >= 60) return m === 60 ? 'שעה' : m === 120 ? 'שעתיים' : `${m / 60} שעות`;
+  return m === 1 ? 'דקה' : `${m} דקות`;
+}
+const fmt = ms => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+  return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(x).padStart(2, '0')}`;
+};
+
+// Running timers survive a restart of the app.
+function keepTimers() { try { localStorage.setItem('timers', JSON.stringify(timers.filter(t => !t.done))); } catch { /* ignore */ } }
+function loadTimers() {
+  try {
+    JSON.parse(localStorage.getItem('timers') || '[]').forEach(t => { if (t.paused || t.end > Date.now()) timers.push(t); });
+  } catch { /* ignore */ }
+  keepTimers();
+  if (timers.length) { tick(); if (!tickHandle) tickHandle = setInterval(tick, 500); }
+}
+
+function startTimer(minutes, label) {
+  const ms = minutes * 60000;
+  const t = { id: Date.now() + Math.random(), nid: Math.floor(Math.random() * 2e9) + 1, label, total: ms, end: Date.now() + ms, left: ms, paused: false, done: false };
+  timers.push(t);
+  keepTimers();
+  setAlarm(t);
+  toast(`טיימר של ${minutesLabel(minutes)} הופעל`);
+  drawTimers();
+  if (!tickHandle) tickHandle = setInterval(tick, 500);
+}
+function tick() {
+  if (isApp && document.hidden) return;   // the phone itself rings when the app is not on the screen
+  const now = Date.now();
+  timers.forEach(t => {
+    if (!t.paused && !t.done) {
+      t.left = t.end - now;
+      if (t.left <= 0) { t.done = true; keepTimers(); ring(t, isApp && t.left < -5000); }
+    }
+  });
+  drawTimers();
+  if (!timers.length) { clearInterval(tickHandle); tickHandle = null; }
+}
+function drawTimers() {
+  timersEl.innerHTML = timers.map(t => `
+    <div class="timer ${t.done ? 'done' : ''}" data-t="${t.id}">
+      <span class="t-time" dir="ltr">${t.done ? '0:00' : fmt(t.left)}</span>
+      <span class="t-label">${esc(t.label || '')}</span>
+      ${t.done ? '' : `<button class="mini" data-pause>${t.paused ? '▶' : '❚❚'}</button>`}
+      <button class="mini" data-stop aria-label="עצירה">${ICON.x}</button>
+    </div>`).join('');
+}
+timersEl.addEventListener('click', e => {
+  const el = e.target.closest('[data-t]');
+  if (!el) return;
+  const i = timers.findIndex(t => String(t.id) === el.dataset.t);
+  if (i < 0) return;
+  const t = timers[i];
+  if (e.target.closest('[data-stop]')) { timers.splice(i, 1); cancelAlarm(t); if (!timers.some(x => x.done)) silence(); }
+  else if (e.target.closest('[data-pause]')) {
+    if (t.paused) { t.end = Date.now() + t.left; t.paused = false; setAlarm(t); } else { t.left = t.end - Date.now(); t.paused = true; cancelAlarm(t); }
+  }
+  keepTimers();
+  drawTimers();
+});
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && timers.length) tick(); });
+
+function beep() {
+  try {
+    alarmCtx = alarmCtx || new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.25, 0.5].forEach(d => {
+      const o = alarmCtx.createOscillator(), g = alarmCtx.createGain();
+      o.frequency.value = 880; o.type = 'sine';
+      g.gain.setValueAtTime(0.0001, alarmCtx.currentTime + d);
+      g.gain.exponentialRampToValueAtTime(0.4, alarmCtx.currentTime + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, alarmCtx.currentTime + d + 0.2);
+      o.connect(g).connect(alarmCtx.destination);
+      o.start(alarmCtx.currentTime + d); o.stop(alarmCtx.currentTime + d + 0.22);
+    });
+  } catch { /* no sound */ }
+  if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+}
+// quiet: the phone already rang for it while the app was closed.
+function ring(t, quiet) {
+  if (!quiet) beep();
+  if (!quiet && !alarmLoop) alarmLoop = setInterval(beep, 1500);
+  modal({ title: '⏰ הזמן עבר', text: `הטיימר של ${minutesLabel(Math.round(t.total / 60000 * 100) / 100)}${t.label ? ` (${t.label})` : ''} הסתיים.`, buttons: [{ label: 'עצירה', value: true, kind: 'primary' }] })
+    .then(() => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); if (!timers.some(x => x.done)) silence(); drawTimers(); });
+}
+function silence() { if (alarmLoop) { clearInterval(alarmLoop); alarmLoop = null; } }
+
+// ---------- router ----------
+
+let view = null;           // current view object {dirty(), save()}
+let lastHash = location.hash || '#/';
+
+function go(hash) { location.hash = hash; }
+
+window.addEventListener('hashchange', async () => {
+  const next = location.hash || '#/';
+  if (view && view.dirty && view.dirty()) {
+    history.replaceState(null, '', lastHash);
+    const choice = await modal({
+      title: 'יש שינויים שלא נשמרו',
+      text: 'לשמור את השינויים לפני היציאה?',
+      buttons: [
+        { label: 'שמירה', value: 'save', kind: 'primary' },
+        { label: 'יציאה בלי שמירה', value: 'discard', kind: 'danger' },
+        { label: 'המשך עריכה', value: null }
+      ]
+    });
+    if (choice === 'save') { if (await view.save()) { view = null; go(next); } return; }
+    if (choice === 'discard') { view.discard && view.discard(); view = null; go(next); }
+    return;
+  }
+  route();
+});
+
+window.addEventListener('beforeunload', e => {
+  if (view && view.dirty && view.dirty()) { e.preventDefault(); e.returnValue = ''; }
+});
+
+function route() {
+  lastHash = location.hash || '#/';
+  const parts = lastHash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  keepAwake(false);
+  document.body.classList.remove('cooking');
+  view = null;
+  window.scrollTo(0, 0);
+
+  if (!state.user) return renderLogin();
+  if (!state.role) return renderNoAccess();
+
+  const [a, b, c] = parts;
+  if (!a) return renderHome();
+  if (a === 'r' && b && !c) return renderRecipe(b);
+  if (a === 'r' && b && c === 'cook') return renderCook(b);
+  if (a === 'r' && b && c === 'edit') return renderEdit(b);
+  if (a === 'new') return renderEdit(null);
+  if (a === 'add' && !b) return renderAdd();
+  if (a === 'add' && b === 'paste') return renderPaste(false);
+  if (a === 'add' && b === 'voice') return renderPaste(true);
+  if (a === 'categories') return renderCategories();
+  if (a === 'users' && isAdmin()) return renderUsers();
+  if (a === 'settings') return renderSettings();
+  if (a === 'inbox') return renderInbox();
+  if (a === 'trash') return renderTrash();
+  if (a === 'backup') return renderBackup();
+  if (a === 'help') return renderHelp();
+  return renderHome();
+}
+
+function shell({ title = 'Matkon', back = null, actions = '', body = '', fab = false, cls = '' }) {
+  appEl.className = cls;
+  appEl.innerHTML = `
+    <header class="top">
+      ${back ? `<div class="nav-btns">
+        <button class="icon-btn" data-go="${esc(back)}" aria-label="חזרה">${ICON.back}</button>
+        <button class="icon-btn" data-go="#/" aria-label="מסך הפתיחה">${ICON.home}</button>
+        ${location.hash.startsWith('#/settings') ? '' : `<button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`}
+        ${location.hash.startsWith('#/help') ? '' : `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button>`}
+      </div>` : '<span class="logo">Matkon</span>'}
+      <h1 class="top-title">${back ? esc(title) : ''}</h1>
+      <div class="top-actions">${actions}</div>
+    </header>
+    <main class="content">${body}</main>
+    ${fab ? `<button class="fab" data-go="#/add" aria-label="הוספת מתכון">${ICON.plus}</button>` : ''}`;
+}
+
+function showNotes() {
+  const id = (location.hash.split('/')[2] || '');
+  const r = state.recipes.get(id);
+  if (!r) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal notes-modal" role="dialog" aria-modal="true">
+    <h2>הערות</h2><p>${esc(r.notes).replace(/\n/g, '<br>')}</p>
+    <div class="modal-actions"><button class="btn primary">סגירה</button></div></div>`;
+  document.body.appendChild(wrap);
+  wrap.addEventListener('click', e => { if (e.target === wrap || e.target.closest('button')) wrap.remove(); });
+}
+
+appEl.addEventListener('click', e => {
+  if (e.target.closest('[data-notes]')) { showNotes(); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { e.preventDefault(); go(g.dataset.go); }
+});
+
+const ICON = {
+  back: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" width="28" height="28"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84a.47.47 0 00-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 00-.59.22L2.74 8.87a.47.47 0 00.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 00-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 110-7.2 3.6 3.6 0 010 7.2z"/></svg>',
+  home: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 10.5L12 4l8 6.5V20h-5.5v-6h-5v6H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  help: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.6 9.4a2.5 2.5 0 014.9.7c0 1.7-2.5 2.2-2.5 3.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17.2" r="1.2" fill="currentColor"/></svg>',
+  share: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="18" cy="5.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="18.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.2 10.8l7.6-4M8.2 13.2l7.6 4" stroke="currentColor" stroke-width="2"/></svg>',
+  timer: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="13.5" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9.5v4l2.5 2M9.5 2.8h5M12 2.8V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  inbox: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M3.5 13.5l2.6-7.2A1.5 1.5 0 017.5 5.3h9a1.5 1.5 0 011.4 1l2.6 7.2V19a1 1 0 01-1 1h-15a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  note: '<svg viewBox="0 0 24 24" width="26" height="26"><path d="M5 3.5h10.5L20 8v12.5H5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M15 3.5V8.5h5M8.5 12.5h7M8.5 16h5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  search: '<svg viewBox="0 0 24 24" width="20" height="20"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" width="28" height="28"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  swap: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M7 7h11l-3-3M17 17H6l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  x: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  check: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+};
+
+// ---------- login / no access ----------
+
+function renderLogin() {
+  appEl.className = 'center-screen';
+  appEl.innerHTML = `
+    <div class="login">
+      <img src="./icons/icon-192.png" alt="" width="96" height="96">
+      <h1>Matkon</h1>
+      <p>המתכונים של המשפחה</p>
+      <button class="btn primary big" id="login">כניסה עם Google</button>
+      <p class="muted small">גרסה <bdi>${VERSION}</bdi></p>
+    </div>`;
+  $('#login').onclick = async () => {
+    try { await login(); } catch (e) {
+      console.error(e);
+      if (e.code === 'app/cancelled') return;
+      toast(isApp ? `הכניסה לא הצליחה. ${e.message}` : 'הכניסה לא הצליחה. נסו שוב.', isApp ? 8000 : 2600);
+    }
+  };
+}
+
+function renderNoAccess() {
+  appEl.className = 'center-screen';
+  appEl.innerHTML = `
+    <div class="login">
+      <h1>אין עדיין הרשאה</h1>
+      <p>החשבון <bdi dir="ltr">${esc(state.email)}</bdi> עוד לא אושר לשימוש באפליקציה.</p>
+      <p>אפשר לבקש ממנהל/ת האפליקציה להוסיף אותו.</p>
+      <button class="btn" id="logout">יציאה מהחשבון</button>
+    </div>`;
+  $('#logout').onclick = () => logout();
+}
+
+// ---------- home: search and browse ----------
+
+const home = {
+  q: sessionStorage.getItem('q') || '',
+  partial: sessionStorage.getItem('partial') === '1',
+  cat: sessionStorage.getItem('cat') || ''
+};
+function saveHome() {
+  sessionStorage.setItem('q', home.q);
+  sessionStorage.setItem('partial', home.partial ? '1' : '');
+  sessionStorage.setItem('cat', home.cat);
+}
+
+function renderHome() {
+  shell({
+    actions: `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button><button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`,
+    fab: true,
+    body: `
+      ${installBar()}
+      <div id="inbox-bar"></div>
+      <div id="backup-bar"></div>
+      <div class="search-box">
+        <span class="search-icon">${ICON.search}</span>
+        <input id="q" type="search" placeholder="חיפוש לפי שם או רכיב" value="${esc(home.q)}" autocomplete="off">
+      </div>
+      <label class="check-line"><input type="checkbox" id="partial" ${home.partial ? 'checked' : ''}> מצא גם חלק ממילה</label>
+      <div id="cats" class="chips scroll"></div>
+      <div id="recent"></div>
+      <div id="list"></div>`
+  });
+  const q = $('#q');
+  q.addEventListener('input', () => { home.q = q.value; saveHome(); drawHomeList(); });
+  $('#partial').addEventListener('change', e => { home.partial = e.target.checked; saveHome(); drawHomeList(); });
+  $('#list').addEventListener('click', e => {
+    if (e.target.closest('[data-clear-cat]')) { home.cat = ''; saveHome(); drawHomeList(); }
+  });
+  $('#cats').addEventListener('click', e => {
+    const c = e.target.closest('[data-cat]');
+    if (!c) return;
+    home.cat = home.cat === c.dataset.cat ? '' : c.dataset.cat;
+    saveHome();
+    drawHomeList();
+  });
+  drawHomeList();
+}
+
+function drawInboxBar() {
+  const el = $('#inbox-bar');
+  if (!el) return;
+  const local = new Set([...state.recipes.values()].map(r => r.shareId).filter(Boolean));
+  const offered = new Set(state.inbox.flatMap(x => (x.type === 'recipe' ? [x.shareId] : x.type === 'all' ? x.items.map(y => y.shareId) : [])));
+  const n = state.inbox.filter(x => !(x.type === 'update' && offered.has(x.shareId) && !local.has(x.shareId))).length;
+  el.innerHTML = n ? `<a class="inbox-bar" href="#/inbox">${ICON.inbox}<span>${n === 1 ? 'יש הודעה חדשה: מתכון ששותף איתך' : `יש <bdi>${n}</bdi> הודעות חדשות על מתכונים ששותפו איתך`}</span></a>` : '';
+}
+
+// ---------- backup reminder ----------
+
+const dayKey = () => new Date().toDateString();
+function drawBackupBar() {
+  const el = $('#backup-bar');
+  if (!el) return;
+  const first = !state.settings.drive;
+  const hidden = localStorage.getItem('hideBackup');
+  const show = hidden !== dayKey() && !((first || isApp) && hidden === 'never') && backupDue();
+  el.innerHTML = show ? `<div class="install-bar"><span>${isApp ? 'להפעיל גיבוי יומי אוטומטי ל־Google Drive שלך?' : first ? 'לגבות את המתכונים ל־Google Drive שלך?' : 'יש שינויים שעוד לא גובו ל־Drive.'}</span>
+    <span><button class="btn primary small" data-backup>${isApp ? 'הפעלה' : 'גיבוי'}</button> <button class="btn small" data-hide-backup>לא עכשיו</button></span></div>` : '';
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-hide-backup]')) { localStorage.setItem('hideBackup', state.settings.drive && !isApp ? dayKey() : 'never'); drawBackupBar(); }
+  const b = e.target.closest('[data-backup]');
+  if (b) runBackup(b);
+});
+const DRIVE_ERRORS = {
+  'auth/popup-closed-by-user': 'הגיבוי בוטל',
+  'auth/cancelled-popup-request': 'הגיבוי בוטל',
+  'auth/popup-blocked': 'הדפדפן חסם את החלון של Google. צריך לאשר חלונות קופצים לאתר.',
+  'auth/user-mismatch': 'צריך לבחור את אותו חשבון Google שאיתו נכנסת לאפליקציה.',
+  'drive/no-permission': 'בלי אישור הגישה ל־Drive אי אפשר לגבות. בחלון של Google צריך לסמן את ההרשאה.',
+  'drive/api-off': 'הגיבוי ל־Drive עוד לא הופעל בהגדרות של Google. צריך לפנות למנהלת הראשית.'
+};
+const driveError = e => { console.error(e); toast(DRIVE_ERRORS[e.code] || 'הפעולה מול Drive לא הצליחה. בדקו את החיבור ונסו שוב.', 4500); };
+async function runBackup(btn) {
+  btn.disabled = true;
+  try {
+    const n = await backupNow();
+    const turnedOn = isApp && !phone.autoBackup && !btn.dataset.once;
+    if (turnedOn) await setAutoBackup(true);
+    toast(turnedOn ? `הגיבוי היומי פעיל. ${n} מתכונים כבר נשמרו ב־Drive.` : `הגיבוי הושלם: ${n} מתכונים נשמרו ב־Drive`, 3500);
+    if (location.hash === '#/backup') renderBackup(); else drawBackupBar();
+  } catch (e) { driveError(e); btn.disabled = false; }
+}
+
+function drawHomeList() {
+  drawInboxBar();
+  drawBackupBar();
+  const listEl = $('#list');
+  if (!listEl) return;
+  const all = sortedRecipes();
+  const counts = {};
+  all.forEach(r => (r.categories || []).forEach(c => { counts[c] = (counts[c] || 0) + 1; }));
+  const catOrder = home.cat && state.settings.categories.includes(home.cat)
+    ? [home.cat, ...state.settings.categories.filter(c => c !== home.cat)] : state.settings.categories;
+  if (home.cat && !state.settings.categories.includes(home.cat)) { home.cat = ''; saveHome(); }
+  $('#cats').innerHTML = catOrder.map(c => `
+    <button class="chip ${home.cat === c ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)} <span class="count">${counts[c] || 0}</span></button>`).join('');
+
+  const searching = home.q.trim() || home.cat;
+  const recentEl = $('#recent');
+  const recent = getRecent().map(id => state.recipes.get(id)).filter(Boolean);
+  recentEl.innerHTML = !searching && recent.length ? `
+    <h2 class="section-title">נפתחו לאחרונה</h2>
+    <ul class="names">${recent.map(nameItem).join('')}</ul>
+    <h2 class="section-title">כל המתכונים</h2>` : '';
+
+  if (state.loadError) {
+    listEl.innerHTML = `<div class="empty"><p>אין גישה למתכונים כרגע.</p>
+      <p class="muted small">ייתכן שאין חיבור לאינטרנט, או שההגדרות ב־Firebase לא הושלמו. קוד: <bdi dir="ltr">${esc(state.loadError)}</bdi></p>
+      <button class="btn" onclick="location.reload()">ניסיון נוסף</button></div>`;
+    return;
+  }
+  if (!state.ready) { listEl.innerHTML = '<p class="muted">טוען…</p>'; return; }
+  if (!all.length) {
+    listEl.innerHTML = `<div class="empty"><p>עוד אין כאן מתכונים.</p>
+      <button class="btn primary" data-go="#/add">הוספת מתכון</button></div>`;
+    return;
+  }
+  const found = all.filter(r =>
+    (!home.cat || (r.categories || []).includes(home.cat)) && matches(r._search, home.q, home.partial));
+  const filterBar = home.cat
+    ? `<div class="filter-bar"><span>מסונן לפי: <b>${esc(home.cat)}</b></span><button class="btn small" data-clear-cat>✕ ביטול הסינון</button></div>` : '';
+  listEl.innerHTML = filterBar + (found.length
+    ? `${searching ? `<p class="muted small">נמצאו <bdi>${found.length}</bdi> מתכונים</p>` : ''}<ul class="names">${found.map(nameItem).join('')}</ul>`
+    : `<p class="empty muted">לא נמצאו מתכונים${home.cat ? ` בקטגוריה "${esc(home.cat)}"` : ''}.</p>`);
+  const cats = $('#cats');
+  if (home.cat) cats.scrollLeft = 0;
+}
+
+let titleCountCache = null;
+onChange(() => { titleCountCache = null; });
+function titleCounts() {
+  if (!titleCountCache) {
+    titleCountCache = {};
+    state.recipes.forEach(r => { const k = normalize(r.title); titleCountCache[k] = (titleCountCache[k] || 0) + 1; });
+  }
+  return titleCountCache;
+}
+function nameItem(r) {
+  const dup = titleCounts()[normalize(r.title)] > 1;
+  return `<li><a href="#/r/${esc(r.id)}">${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}</a></li>`;
+}
+
+// ---------- recipe: browsing ----------
+
+function recipeBody(r, cook = false) {
+  const meta = [];
+  if (r.source) meta.push(`<p class="src-line">${esc(r.source)}</p>`);
+  if (r.yield) meta.push(`<p class="yield">כמות: ${esc(r.yield)}</p>`);
+  const link = safeLink(r.link);
+  if (link) meta.push(`<p><a class="ext" href="${esc(link)}" target="_blank" rel="noopener">קישור למתכון המקורי</a></p>`);
+  const cats = (r.categories || []).length && !cook
+    ? `<div class="chips">${r.categories.map(c => `<span class="chip static">${esc(c)}</span>`).join('')}</div>` : '';
+  let stepNo = 0;
+  const secs = (r.sections || []).map((s, si) => {
+    const ing = (s.ingredients || []).map((x, i) => `<li data-k="i${si}-${i}">${cook ? `<span class="tick">${ICON.check}</span>` : ''}<span class="txt">${ingredientHtml(x)}</span></li>`).join('');
+    const steps = (s.steps || []).map((x, i) => { stepNo++; return `<li data-k="s${si}-${i}">${cook ? `<span class="tick">${ICON.check}</span>` : ''}<span class="num">${stepNo}</span><span class="txt">${stepHtml(x, cook)}</span></li>`; }).join('');
+    return `<section class="part">
+      ${s.title ? `<h3>${esc(s.title)}</h3>` : ''}
+      ${ing ? `<ul class="ing" data-list="i${si}">${ing}</ul>` : ''}
+      ${steps ? `${!s.title && ing ? '<h4>אופן ההכנה</h4>' : ''}<ol class="steps" data-list="s${si}">${steps}</ol>` : ''}
+    </section>`;
+  }).join('');
+  const noteBtn = r.notes && r.notes.trim()
+    ? `<button class="note-btn" data-notes aria-label="הערות למתכון" title="הערות">${ICON.note}</button>` : '';
+  const reset = cook && (r.sections || []).some(s => (s.ingredients || []).length)
+    ? '<button class="btn small reset-ing" data-reset-ing>החזרת כל הרכיבים</button>' : '';
+  return `<div class="title-row"><h1 class="recipe-title">${esc(r.title)}</h1>${noteBtn}</div>${meta.join('')}${cats}${reset}${secs}`;
+}
+
+function renderRecipe(id) {
+  const r = state.recipes.get(id);
+  if (!r) return waitFor(id, () => renderRecipe(id));
+  pushRecent(id);
+  shell({
+    back: '#/',
+    title: '',
+    actions: `<button class="icon-btn" id="share" aria-label="שיתוף המתכון">${ICON.share}</button>`,
+    body: `<article class="recipe">${recipeBody(r)}</article>
+      <div class="bottom-bar">
+        <button class="btn primary big" data-go="#/r/${esc(id)}/cook">התחל הכנה</button>
+        <button class="btn big" data-go="#/r/${esc(id)}/edit">עריכה</button>
+      </div>`
+  });
+  $('#share').onclick = () => openShare(r);
+}
+
+function waitFor(id, again) {
+  shell({ back: '#/', body: '<p class="muted">טוען…</p>' });
+  const missing = () => { if (state.ready) $('.content').innerHTML = '<p class="empty">המתכון לא נמצא.</p>'; };
+  missing();
+  const off = onChange(() => {
+    if (!location.hash.includes(id)) return off();
+    if (state.recipes.has(id)) { off(); again(); } else missing();
+  });
+}
+
+// ---------- recipe: cooking mode ----------
+
+const COOK_MIN = 16, COOK_MAX = 44;
+function cookSize() { const v = +localStorage.getItem('cookSize'); return v >= COOK_MIN && v <= COOK_MAX ? v : 24; }
+
+function renderCook(id) {
+  const r = state.recipes.get(id);
+  if (!r) return waitFor(id, () => renderCook(id));
+  shell({
+    back: `#/r/${id}`,
+    title: '',
+    cls: 'cook-mode',
+    actions: `
+      <button class="icon-btn" id="add-timer" aria-label="טיימר">${ICON.timer}</button>
+      <button class="icon-btn txt-btn" id="smaller" aria-label="הקטנת אות">א-</button>
+      <button class="icon-btn txt-btn" id="bigger" aria-label="הגדלת אות">א+</button>`,
+    body: `<article class="recipe cook">${recipeBody(r, true)}</article>
+      <div class="bottom-bar"><button class="btn big" data-go="#/r/${esc(id)}">סיום הכנה</button></div>`
+  });
+  document.body.classList.add('cooking');
+  const art = $('.recipe.cook');
+  const setSize = v => { art.style.fontSize = v + 'px'; localStorage.setItem('cookSize', v); };
+  setSize(cookSize());
+  $('#smaller').onclick = () => setSize(Math.max(COOK_MIN, cookSize() - 2));
+  $('#bigger').onclick = () => setSize(Math.min(COOK_MAX, cookSize() + 2));
+  keepAwake(true);
+
+  $('#add-timer').onclick = async () => {
+    const v = await modal({ title: 'טיימר', input: { type: 'number', placeholder: 'כמה דקות?' }, buttons: [{ label: 'הפעלה', value: true, kind: 'primary' }, { label: 'ביטול', value: null }] });
+    const n = parseFloat(v);
+    if (n > 0) startTimer(n, r.title);
+  };
+  art.addEventListener('click', async e => {
+    const tl = e.target.closest('.time-link');
+    if (tl) {
+      e.stopPropagation();
+      const min = +tl.dataset.min, max = +tl.dataset.max;
+      let n = min;
+      if (max > min) {
+        n = await modal({ title: 'כמה זמן?', text: 'במתכון כתוב טווח. לכמה להפעיל את הטיימר?', buttons: [
+          { label: minutesLabel(min), value: min, kind: 'primary' }, { label: minutesLabel(max), value: max, kind: 'primary' }, { label: 'ביטול', value: null }] });
+        if (!n) return;
+      }
+      startTimer(n, r.title);
+      return;
+    }
+    if (e.target.closest('[data-reset-ing]')) {
+      $$('ul.ing', art).forEach(list => { $$('li.done', list).forEach(x => x.classList.remove('done')); arrange(list); });
+      return;
+    }
+    const li = e.target.closest('li[data-k]');
+    if (!li) return;
+    li.classList.toggle('done');
+    arrange(li.parentElement);
+  });
+  function arrange(list) {
+    // Not done in the original order, then a "done" divider, then the done lines.
+    const items = $$('li[data-k]', list).sort((a, b) => order(a) - order(b));
+    const open = items.filter(x => !x.classList.contains('done'));
+    const done = items.filter(x => x.classList.contains('done'));
+    $$('.done-sep', list).forEach(x => x.remove());
+    open.forEach(x => list.appendChild(x));
+    if (done.length) {
+      const sep = document.createElement('li');
+      sep.className = 'done-sep';
+      sep.textContent = 'בוצע';
+      list.appendChild(sep);
+      done.forEach(x => list.appendChild(x));
+    }
+  }
+  const order = li => +li.dataset.k.split('-')[1];
+}
+
+// ---------- recipe: edit / new ----------
+
+let drafts = [];   // recipes waiting to be saved after a paste
+const blankSection = () => ({ title: '', ingredients: [''], steps: [''] });
+
+function renderEdit(id) {
+  let r;
+  let draftInfo = '';
+  if (id) {
+    const orig = state.recipes.get(id);
+    if (!orig) return waitFor(id, () => renderEdit(id));
+    r = structuredClone({ ...orig, _search: undefined });
+  } else if (drafts.length) {
+    r = drafts[0].recipe;
+    draftInfo = drafts[0].total > 1 ? `מתכון <bdi>${drafts[0].n}</bdi> מתוך <bdi>${drafts[0].total}</bdi>` : '';
+  } else {
+    r = { title: '', source: '', link: '', yield: '', notes: '', categories: [], sections: [blankSection()] };
+  }
+  r.flags = r.flags || { ingredients: [], steps: [] };
+  if (!r.sections || !r.sections.length) r.sections = [blankSection()];
+  r.sections.forEach(s => { if (!s.ingredients.length) s.ingredients.push(''); if (!s.steps.length) s.steps.push(''); });
+  const startJson = JSON.stringify(r);
+  let dirty = !id && drafts.length > 0;
+
+  const backTo = id ? `#/r/${id}` : '#/';
+  shell({
+    back: backTo,
+    title: id ? 'עריכת מתכון' : 'מתכון חדש',
+    body: `<form id="edit" class="edit" autocomplete="off"></form>`
+  });
+  const form = $('#edit');
+
+  function draw() {
+    form.innerHTML = `
+      ${draftInfo ? `<p class="draft-info">${draftInfo}</p>` : ''}
+      ${r.flags.ingredients.length || r.flags.steps.length ? '<p class="hint flag-hint">שורות מסומנות בצהוב: כדאי לבדוק אם הן במקום הנכון. הכפתור ⇄ מעביר שורה בין רכיבים לאופן הכנה.</p>' : ''}
+      <label class="lbl">שם המתכון<input class="field" name="title" value="${esc(r.title)}" required></label>
+      <label class="lbl">תיאור או מקור<input class="field" name="source" value="${esc(r.source)}"></label>
+      <div class="row2">
+        <label class="lbl">כמות<input class="field" name="yield" value="${esc(r.yield)}" placeholder="למשל: 2 עוגות"></label>
+        <label class="lbl">קישור למקור<input class="field" name="link" value="${esc(r.link)}" dir="ltr" inputmode="url"></label>
+      </div>
+      <div class="lbl">קטגוריות</div>
+      <div class="chips wrap" id="cat-chips">
+        ${state.settings.categories.map(c => `<button type="button" class="chip ${r.categories.includes(c) ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+        <button type="button" class="chip add" id="new-cat">+ קטגוריה חדשה</button>
+      </div>
+      ${r.sections.map((s, si) => sectionHtml(s, si)).join('')}
+      <button type="button" class="btn ghost" id="add-sec">+ חלק נוסף (למשל: מילוי, ציפוי)</button>
+      <label class="lbl">הערות<textarea class="field" name="notes" rows="3">${esc(r.notes)}</textarea></label>
+      <div class="bottom-bar">
+        <button type="submit" class="btn primary big">${drafts.length > 1 && !id ? 'שמירה והבא' : 'שמירה'}</button>
+        <button type="button" class="btn big" id="cancel">ביטול</button>
+      </div>
+      ${id ? '<button type="button" class="btn danger-link" id="del">מחיקת המתכון</button>' : ''}
+      ${!id && drafts.length > 1 ? '<button type="button" class="btn danger-link" id="skip">דילוג על המתכון הזה</button>' : ''}`;
+    $$('textarea', form).forEach(autoGrow);
+  }
+
+  function sectionHtml(s, si) {
+    const flagged = (kind, li) => r.flags[kind].includes(`${si}:${li}`) ? 'flag' : '';
+    const rows = (kind, list) => list.map((v, li) => `
+      <div class="line ${flagged(kind, li)}" data-sec="${si}" data-kind="${kind}" data-i="${li}">
+        <textarea class="field" rows="1" data-line>${esc(v)}</textarea>
+        <button type="button" class="mini" data-act="swap" title="העברה ל${kind === 'ingredients' ? 'אופן ההכנה' : 'רכיבים'}">${ICON.swap}</button>
+        <button type="button" class="mini" data-act="del" title="מחיקת השורה">${ICON.x}</button>
+      </div>`).join('');
+    return `
+      <fieldset class="sec" data-sec="${si}">
+        <div class="sec-head">
+          <input class="field sec-title" data-sec-title="${si}" value="${esc(s.title)}" placeholder="${r.sections.length > 1 ? 'שם החלק (למשל: בצק)' : 'שם החלק (לא חובה)'}">
+          ${r.sections.length > 1 ? `<button type="button" class="mini" data-act="del-sec" data-sec="${si}" title="מחיקת החלק">${ICON.x}</button>` : ''}
+        </div>
+        <div class="lbl">רכיבים</div>
+        ${rows('ingredients', s.ingredients)}
+        <button type="button" class="btn ghost small" data-act="add" data-sec="${si}" data-kind="ingredients">+ רכיב</button>
+        <div class="lbl">אופן ההכנה</div>
+        ${rows('steps', s.steps)}
+        <button type="button" class="btn ghost small" data-act="add" data-sec="${si}" data-kind="steps">+ שלב</button>
+      </fieldset>`;
+  }
+
+  // Keeps r in step with what is typed.
+  function collect() {
+    const f = new FormData(form);
+    ['title', 'source', 'yield', 'link', 'notes'].forEach(k => { r[k] = (f.get(k) || '').toString(); });
+    $$('[data-sec-title]', form).forEach(inp => { r.sections[+inp.dataset.secTitle].title = inp.value; });
+    $$('.line', form).forEach(l => {
+      r.sections[+l.dataset.sec][l.dataset.kind][+l.dataset.i] = $('textarea', l).value;
+    });
+  }
+  const clearFlags = () => { r.flags = { ingredients: [], steps: [] }; };
+
+  form.addEventListener('input', e => {
+    dirty = true;
+    if (e.target.matches('textarea')) autoGrow(e.target);
+  });
+  form.addEventListener('click', async e => {
+    const chip = e.target.closest('[data-cat]');
+    if (chip) {
+      collect();
+      const c = chip.dataset.cat;
+      r.categories = r.categories.includes(c) ? r.categories.filter(x => x !== c) : [...r.categories, c];
+      chip.classList.toggle('on');
+      dirty = true;
+      return;
+    }
+    if (e.target.closest('#new-cat')) {
+      collect();
+      const name = await promptBox('קטגוריה חדשה', '', 'שם הקטגוריה');
+      if (name && !name.includes(',')) {
+        if (!state.settings.categories.includes(name)) await saveCategories([...state.settings.categories, name]);
+        if (!r.categories.includes(name)) r.categories.push(name);
+        dirty = true;
+        draw();
+      } else if (name) toast('שם קטגוריה לא יכול לכלול פסיק');
+      return;
+    }
+    const b = e.target.closest('[data-act]');
+    if (b) {
+      collect();
+      clearFlags();
+      const act = b.dataset.act;
+      if (act === 'add') r.sections[+b.dataset.sec][b.dataset.kind].push('');
+      if (act === 'del-sec') {
+        if (await confirmBox('למחוק את החלק?', 'הרכיבים והשלבים שבחלק הזה יימחקו.', 'מחיקה', 'danger')) r.sections.splice(+b.dataset.sec, 1);
+      }
+      const line = b.closest('.line');
+      if (line) {
+        const s = r.sections[+line.dataset.sec];
+        const kind = line.dataset.kind;
+        const [val] = s[kind].splice(+line.dataset.i, 1);
+        if (!s[kind].length) s[kind].push('');
+        if (act === 'swap') {
+          const other = kind === 'ingredients' ? 'steps' : 'ingredients';
+          if (s[other].length === 1 && !s[other][0]) s[other] = [];
+          s[other].push(kind === 'steps' ? fixQuantity(val) : val);
+        }
+      }
+      dirty = true;
+      draw();
+      return;
+    }
+    if (e.target.closest('#add-sec')) { collect(); clearFlags(); r.sections.push(blankSection()); dirty = true; draw(); return; }
+    if (e.target.closest('#cancel')) { go(backTo); return; }
+    if (e.target.closest('#skip')) { dirty = false; nextDraft(); return; }
+    if (e.target.closest('#del')) {
+      const one = await confirmBox('מחיקת מתכון', `למחוק את "${r.title}"?`, 'מחיקה', 'danger');
+      if (!one) return;
+      const two = await confirmBox('האם את/ה בטוח/ה?', `האם את/ה בטוח/ה שברצונך למחוק את המתכון? אפשר יהיה לשחזר אותו מסל המחזור במשך ${TRASH_DAYS} יום.`, 'כן, למחוק', 'danger');
+      if (!two) return;
+      dirty = false;
+      await deleteRecipe(id);
+      toast('המתכון עבר לסל המחזור');
+      go('#/');
+    }
+  });
+
+  async function save() {
+    collect();
+    if (!r.title.trim()) { toast('צריך לתת למתכון שם'); $('[name=title]', form).focus(); return false; }
+    if (safeLink(r.link) === null) { toast('הקישור לא תקין. הוא צריך להתחיל ב־https://', 3500); $('[name=link]', form).focus(); return false; }
+    if (!id) {
+      const k = normalize(r.title);
+      const same = [...state.recipes.values()].some(x => normalize(x.title) === k);
+      if (same && !await confirmBox('המתכון כבר קיים', `"${r.title.trim()}" כבר קיים במאגר המתכונים. להוסיף מתכון חדש?`, 'הוספה')) return false;
+    }
+    try {
+      const { flags, ...data } = r;
+      const newId = await saveRecipe(data);
+      dirty = false;
+      toast('המתכון נשמר');
+      if (!id && drafts.length) {
+        drafts.shift();
+        if (drafts.length) { renderEdit(null); return true; }
+      }
+      go(`#/r/${newId}`);
+      return true;
+    } catch (err) {
+      console.error(err);
+      toast('השמירה לא הצליחה. בדקו את החיבור ונסו שוב.');
+      return false;
+    }
+  }
+  function nextDraft() {
+    drafts.shift();
+    if (drafts.length) renderEdit(null);
+    else go('#/');
+  }
+
+  form.addEventListener('submit', e => { e.preventDefault(); save(); });
+  view = {
+    dirty: () => {
+      if (!dirty) return false;
+      collect();
+      return (!id && drafts.length > 0) || JSON.stringify(r) !== startJson;
+    },
+    save,
+    discard: () => { drafts = []; }
+  };
+  draw();
+}
+
+// ---------- add: choose / paste / dictate ----------
+
+function renderAdd() {
+  shell({
+    back: '#/',
+    title: 'הוספת מתכון',
+    body: `
+      <div class="add-options">
+        <button class="option" data-go="#/add/paste"><b>הדבקת טקסט</b><span>מעתיקים מתכון ומדביקים, והאפליקציה מסדרת אותו.</span></button>
+        <button class="option" data-go="#/add/voice"><b>הכתבה קולית</b><span>מקריאים את המתכון, והוא נכתב לבד.</span></button>
+        <button class="option" id="type"><b>הקלדה</b><span>טופס ריק עם שדות לשם, לרכיבים ולאופן ההכנה.</span></button>
+      </div>`
+  });
+  $('#type').onclick = () => { drafts = []; go('#/new'); };
+}
+
+const PASTE_EXAMPLE = `*עוגת שמרים של סבתא*
+סבתא יהודית
+
+מצרכים (2 עוגות)
+בצק:
+1 ק"ג קמח
+1 כף שמרים
+מילוי:
+200 גרם שוקולד
+
+אופן ההכנה:
+1. לשים את כל מצרכי הבצק.
+2. להתפיח שעה.`;
+
+function renderPaste(voice) {
+  const SR = Recognition;
+  shell({
+    back: '#/add',
+    title: voice ? 'הכתבה קולית' : 'הדבקת טקסט',
+    body: `
+      ${voice ? (SR ? `
+        <p class="hint">לוחצים על המיקרופון ומקריאים. אומרים "שורה חדשה" כדי לרדת שורה, ו"שורה ריקה" בין הרכיבים לאופן ההכנה.</p>
+        <button class="mic" id="mic" aria-label="התחלת הכתבה">${ICON.mic}</button>
+        <p class="muted small center" id="mic-state">לא מקליט</p>` :
+        '<p class="hint">הדפדפן הזה לא תומך בהכתבה. אפשר להשתמש במיקרופון של המקלדת בתוך התיבה.</p>') :
+        '<p class="hint">מדביקים כאן מתכון אחד או כמה. בשלב הבא אפשר לתקן הכול לפני השמירה.</p>'}
+      <textarea id="src" class="field big-text" rows="12" placeholder="${esc(voice ? '' : PASTE_EXAMPLE)}"></textarea>
+      <p class="interim muted small" id="interim"></p>
+      <div class="bottom-bar">
+        <button class="btn primary big" id="parse">המשך</button>
+        ${voice ? '' : '<button class="btn big" id="paste-btn">הדבקה</button>'}
+      </div>
+      ${voice ? '' : '<details class="hint"><summary>איך לכתוב את המתכון?</summary><pre class="example">' + esc(PASTE_EXAMPLE) + '</pre><p>שם המתכון בשורה הראשונה (או בין כוכביות), אחריו תיאור או מקור, הרכיבים, שורה ריקה ואופן ההכנה. שורה בין כוכביות מתחילה מתכון חדש.</p></details>'}`
+  });
+  const src = $('#src');
+  let dirty = false;
+  src.addEventListener('input', () => { dirty = true; });
+  view = { dirty: () => dirty && src.value.trim().length > 0, save: async () => { $('#parse').click(); return false; } };
+
+  const pb = $('#paste-btn');
+  if (pb) pb.onclick = async () => {
+    try { src.value = isApp ? (await ask('readClipboard')).text : await navigator.clipboard.readText(); dirty = true; } catch { src.focus(); toast('אפשר להדביק בלחיצה ארוכה בתוך התיבה'); }
+  };
+
+  $('#parse').onclick = () => {
+    const list = parseRecipes(src.value);
+    if (!list.length) { toast('לא נמצא מתכון בטקסט'); return; }
+    drafts = list.map((recipe, i) => ({ recipe, n: i + 1, total: list.length }));
+    dirty = false;
+    stopRec();
+    go('#/new');
+  };
+
+  // Dictation
+  let rec = null, recording = false;
+  function stopRec() { recording = false; if (rec) try { rec.stop(); } catch { /* ignore */ } }
+  if (voice && SR) {
+    const micBtn = $('#mic');
+    const stateEl = $('#mic-state');
+    const interim = $('#interim');
+    const spoken = t => t
+      .replace(/\s*שורה ריקה\s*/g, '\n\n')
+      .replace(/\s*(שורה חדשה|ירידת שורה)\s*/g, '\n');
+    const start = () => {
+      rec = new SR();
+      rec.lang = 'he-IL';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = ev => {
+        let tmp = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const t = ev.results[i][0].transcript;
+          if (ev.results[i].isFinal) {
+            const add = spoken(t.trim());
+            const sep = src.value && !/\n$/.test(src.value) && !/^\n/.test(add) ? ' ' : '';
+            src.value += sep + add;
+            dirty = true;
+          } else tmp += t;
+        }
+        interim.textContent = tmp;
+      };
+      rec.onerror = ev => {
+        if (ev.error === 'not-allowed') { toast('צריך לאשר גישה למיקרופון'); recording = false; ui(); }
+        else if (isApp) { toast(`ההכתבה נעצרה (${ev.error})`); recording = false; ui(); }
+      };
+      rec.onend = () => { interim.textContent = ''; if (recording) start(); else ui(); };
+      rec.start();
+    };
+    const ui = () => {
+      micBtn.classList.toggle('on', recording);
+      stateEl.textContent = recording ? 'מקליט… לחיצה נוספת עוצרת' : 'לא מקליט';
+    };
+    micBtn.onclick = () => {
+      if (recording) { stopRec(); ui(); return; }
+      recording = true;
+      ui();
+      try { start(); } catch (e) { console.error(e); recording = false; ui(); }
+    };
+    window.addEventListener('hashchange', stopRec, { once: true });
+  }
+}
+
+// ---------- categories ----------
+
+function renderCategories() {
+  const counts = {};
+  state.recipes.forEach(r => (r.categories || []).forEach(c => { counts[c] = (counts[c] || 0) + 1; }));
+  shell({
+    back: '#/settings',
+    title: 'ניהול קטגוריות',
+    body: `
+      <ul class="manage">${state.settings.categories.map(c => `
+        <li><span>${esc(c)} <span class="muted small">(<bdi>${counts[c] || 0}</bdi>)</span></span>
+          <span class="acts">
+            <button class="btn small" data-ren="${esc(c)}">שינוי שם</button>
+            <button class="btn small danger" data-del="${esc(c)}">מחיקה</button>
+          </span></li>`).join('')}
+      </ul>
+      <button class="btn primary" id="add-cat">+ קטגוריה חדשה</button>
+      <p class="hint">מחיקת קטגוריה לא מוחקת את המתכונים שבה. שינוי שם מעדכן את כל המתכונים.</p>`
+  });
+  const body = $('.content');
+  body.addEventListener('click', async e => {
+    const ren = e.target.closest('[data-ren]');
+    const del = e.target.closest('[data-del]');
+    if (e.target.closest('#add-cat')) {
+      const name = await promptBox('קטגוריה חדשה', '', 'שם הקטגוריה');
+      if (!name) return;
+      if (name.includes(',')) return toast('שם קטגוריה לא יכול לכלול פסיק');
+      if (state.settings.categories.includes(name)) return toast('הקטגוריה כבר קיימת');
+      await saveCategories([...state.settings.categories, name]);
+      renderCategories();
+    } else if (ren) {
+      const old = ren.dataset.ren;
+      const name = await promptBox('שינוי שם', old);
+      if (!name || name === old) return;
+      if (name.includes(',')) return toast('שם קטגוריה לא יכול לכלול פסיק');
+      await renameCategory(old, name);
+      toast('השם עודכן');
+      renderCategories();
+    } else if (del) {
+      const c = del.dataset.del;
+      if (!await confirmBox('מחיקת קטגוריה', `למחוק את הקטגוריה "${c}"? המתכונים עצמם לא יימחקו.`, 'מחיקה', 'danger')) return;
+      await removeCategory(c);
+      renderCategories();
+    }
+  });
+}
+
+// ---------- users ----------
+
+function renderUsers() {
+  const isMain = state.role === 'owner';
+  const canEdit = u => isMain || u.role !== 'admin';
+  const roleName = r => (r === 'admin' ? 'מנהל/ת' : 'משתמש/ת');
+  shell({
+    back: '#/settings',
+    title: 'ניהול משתמשים',
+    body: `
+      <p class="hint">רק כתובות שברשימה יכולות להיכנס לאפליקציה. מנהלים יכולים להוסיף ולהסיר משתמשים ולשלוח להם הזמנה במייל. רק המנהלת הראשית ממנה ומסירה מנהלים.</p>
+      <ul class="manage">
+        <li><span><span class="user-name">${esc(isMain ? state.profile.name : state.ownerName) || 'מנהלת ראשית'}</span><br><bdi dir="ltr" class="small">${esc(OWNER_EMAIL)}</bdi><br><span class="muted small">מנהלת ראשית</span></span></li>
+        ${state.allowed.map(u => `
+          <li><span><span class="user-name">${esc(u.name || '(ללא שם)')}</span><br><bdi dir="ltr" class="small">${esc(u.email)}</bdi><br><span class="muted small">${roleName(u.role)}</span></span>
+            <span class="acts wrap">
+              <button class="btn small" data-invite="${esc(u.email)}">שליחת הזמנה</button>
+              ${canEdit(u) ? `<button class="btn small" data-name="${esc(u.email)}">שינוי שם</button>` : ''}
+              ${isMain ? `<button class="btn small" data-role="${esc(u.email)}" data-to="${u.role === 'admin' ? 'user' : 'admin'}">${u.role === 'admin' ? 'הפוך למשתמש/ת' : 'הפוך למנהל/ת'}</button>` : ''}
+              ${canEdit(u) ? `<button class="btn small danger" data-rm="${esc(u.email)}">הסרה</button>` : ''}
+            </span></li>`).join('')}
+      </ul>
+      <h2 class="section-title">הוספת משתמש/ת</h2>
+      <form id="add-user" class="add-user v2">
+        <input class="field" name="name" placeholder="שם" required>
+        <select class="field" name="role"><option value="user">משתמש/ת</option>${isMain ? '<option value="admin">מנהל/ת</option>' : ''}</select>
+        <input class="field full" type="email" name="email" placeholder="כתובת Gmail" dir="ltr" required>
+        <button class="btn primary full">הוספה</button>
+      </form>`
+  });
+  $('#add-user').addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const email = f.get('email').toString().trim().toLowerCase();
+    const name = f.get('name').toString().trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('כתובת המייל לא תקינה');
+    if (email === OWNER_EMAIL) return toast('זו המנהלת הראשית');
+    if (state.allowed.some(u => u.email === email)) return toast('הכתובת כבר ברשימה');
+    try {
+      await addAllowed(email, f.get('role'), name);
+      toast('נוסף/ה לרשימה');
+      if (await confirmBox('שליחת הזמנה', `לשלוח ל${name ? '־' + name : 'משתמש/ת'} הזמנה במייל עם קישור לאפליקציה?`, 'שליחה')) {
+        sendInvite({ email, name });
+      }
+    } catch (err) { console.error(err); toast('ההוספה לא הצליחה'); }
+  });
+  $('.content').addEventListener('click', async e => {
+    const find = el => state.allowed.find(u => u.email === el.dataset[Object.keys(el.dataset)[0]]);
+    const rm = e.target.closest('[data-rm]');
+    const ro = e.target.closest('[data-role]');
+    const inv = e.target.closest('[data-invite]');
+    const nm = e.target.closest('[data-name]');
+    if (inv) { const u = find(inv); if (u) sendInvite(u); }
+    if (nm) {
+      const u = find(nm);
+      const name = await promptBox('שינוי שם', u ? u.name || '' : '', 'שם');
+      if (name !== null && u) { await updateAllowed(u.email, { name }); toast('השם עודכן'); }
+    }
+    if (rm) {
+      if (rm.dataset.rm === state.email) return toast('אי אפשר להסיר את עצמך');
+      if (!await confirmBox('הסרת משתמש/ת', `להסיר את ${rm.dataset.rm}? הוא/היא לא יוכל/תוכל להיכנס יותר. המתכונים שלו/ה לא יימחקו.`, 'הסרה', 'danger')) return;
+      await removeAllowed(rm.dataset.rm);
+    }
+    if (ro) await updateAllowed(ro.dataset.role, { role: ro.dataset.to });
+  });
+}
+
+
+// ---------- help ----------
+
+const HELP = [
+  ['התקנה בטלפון ובמחשב', `<p><b>טלפון אנדרואיד:</b> פותחים את <a class="ext" href="${INSTALL_URL}">דף ההתקנה</a>, מורידים את האפליקציה ומתקינים. כשיוצאת גרסה חדשה מופיע פס במסך הפתיחה עם כפתור "עדכון".</p><p><b>מחשב:</b> נכנסים בדפדפן ל־<bdi dir="ltr">${APP_URL.replace('https://', '')}</bdi> עם אותו חשבון Google. אותם מתכונים מופיעים בשני המקומות.</p>`],
+  ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן ("בצל" ימצא גם "ובצל"). כדי למצוא גם חלקי מילים ("בצל" בתוך "בצלים"), מסמנים "מצא גם חלק ממילה".</p>`],
+  ['קטגוריות', `<p>לחיצה על קטגוריה מתחת לחיפוש מציגה רק את המתכונים שבה. "✕ ביטול הסינון" מחזיר את כל המתכונים. מוסיפים, משנים ומוחקים קטגוריות בהגדרות ← ניהול קטגוריות.</p>`],
+  ['דפדוף, הכנה ועריכה', `<ul>
+    <li>לחיצה על שם מתכון פותחת אותו לקריאה.</li>
+    <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא יורד לסוף הרשימה. לחיצה נוספת מבטלת את הסימון. "החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
+    <li><b>עריכה</b> מאפשרת לשנות כל חלק במתכון. השינויים נשמרים רק בלחיצה על "שמירה".</li>
+    <li>אייקון הפתק ליד שם המתכון פותח את ההערות שלכם, למשל "בפעם הבאה פחות סוכר". מוסיפים הערות במסך העריכה.</li></ul>`],
+  ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
+    <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח.</p>`],
+  ['הוספת מתכון', `<p>לוחצים על ה־<b>+</b> במסך הפתיחה ובוחרים:</p><ul>
+    <li><b>הדבקת טקסט:</b> מעתיקים מתכון ומדביקים. האפליקציה מפרידה לבד בין השם, הרכיבים ואופן ההכנה. מה שהיא לא בטוחה לגביו מסומן בצהוב, והכפתור ⇄ מעביר שורה בין רכיבים לאופן הכנה. פורמט מומלץ: שם בשורה הראשונה, אחריו הרכיבים, שורה ריקה, ואופן ההכנה.</li>
+    <li><b>הכתבה קולית:</b> לוחצים על המיקרופון ומקריאים. אומרים "שורה חדשה" כדי לרדת שורה, ו"שורה ריקה" בין הרכיבים לאופן ההכנה.</li>
+    <li><b>הקלדה:</b> טופס ריק.</li></ul>
+    <p>אם כבר יש מתכון באותו שם, האפליקציה שואלת אם להוסיף מתכון חדש.</p>`],
+  ['שיתוף מתכונים', `<ul>
+    <li><b>מתכון אחד:</b> בעמוד המתכון לוחצים על אייקון השיתוף בראש המסך ובוחרים מישהו מהרשימה, או כותבים כתובת מייל. משתמש של Matkon מקבל את המתכון באפליקציה ומחליט אם להוסיף אותו. מי שלא משתמש ב־Matkon מקבל את המתכון כטקסט במייל.</li>
+    <li><b>כל המתכונים:</b> בהגדרות ← "שיתוף כל המתכונים". מתאים לבן משפחה חדש.</li>
+    <li><b>עדכונים:</b> מתכון ששותף נשאר מקושר. כשמישהו מתקן אותו, כל השאר מקבלים הודעה, יכולים לראות מה השתנה ולבחור אם לעדכן. הקטגוריות וההערות של כל אחד נשארות שלו.</li>
+    <li>הודעות חדשות מופיעות בפס בראש מסך הפתיחה.</li></ul>`],
+  ['מחיקת מתכון', `<p>במסך העריכה, למטה: "מחיקת המתכון". המחיקה דורשת אישור כפול. המתכון עובר לסל המחזור (בהגדרות), ואפשר לשחזר אותו משם במשך 30 יום.</p>`],
+  ['גיבוי וייצוא', `<ul>
+    <li><b>גיבוי ל־Google Drive:</b> באפליקציה בטלפון מפעילים פעם אחת, ומאז היא מגבה לבד פעם ביום אם משהו השתנה, גם כשהיא סגורה. בדפדפן מופיע פס עם כפתור "גיבוי". העותקים נשמרים בתיקייה Matkon ב־Drive שלך, 30 האחרונים. האפליקציה רואה ב־Drive רק קבצים שהיא יצרה.</li>
+    <li><b>שחזור:</b> בהגדרות ← "גיבוי ושחזור". מתכונים שהוספת אחרי הגיבוי לא נמחקים.</li>
+    <li><b>ייצוא לקובץ:</b> באותו מסך, כל המתכונים בקובץ טקסט אחד שאפשר לקרוא, להדפיס ולשלוח.</li></ul>`],
+  ['עותק במכשיר', `<p>אפשר לבחור בהגדרות, בכל מכשיר בנפרד, אם לשמור בו עותק של המתכונים. עם עותק הם נפתחים גם בלי אינטרנט, אבל מי שמשתמש במכשיר עלול להצליח לראות אותם, גם אחרי יציאה מהחשבון. במחשב משותף מומלץ לא לשמור. בכל מקרה המתכונים שמורים בחשבון שלך.</p>`],
+  ['הגדרות', `<p>בגלגל השיניים: השם שלכם, מצב תצוגה (בהיר, כהה או לפי המכשיר), הצבע המרכזי, שיתוף כל המתכונים, גיבוי, סל המחזור, עותק במכשיר וניהול קטגוריות. מנהלים יכולים גם להוסיף משתמשים ולשלוח להם הזמנה במייל.</p>`],
+  ['ניווט', `<p>החץ בראש המסך חוזר צעד אחד אחורה, ואייקון הבית חוזר ישר למסך הפתיחה. סימן השאלה פותח את העזרה הזו.</p>`]
+];
+
+function renderHelp() {
+  shell({
+    back: '#/',
+    title: 'עזרה',
+    body: `<div class="help">${HELP.map(([t, h]) => `<details class="card"><summary>${t}</summary>${h}</details>`).join('')}</div>
+      <p class="muted small center">גרסה <bdi>${VERSION}</bdi></p>`
+  });
+}
+
+// ---------- settings ----------
+
+function renderSettings() {
+  shell({
+    back: '#/',
+    title: 'הגדרות',
+    body: `
+      <div class="card">
+        <h3>השם שלי</h3>
+        <p class="muted small">השם מופיע בהזמנות שאת/ה שולח/ת ובשיתופים.</p>
+        <div class="name-row"><input class="field" id="my-name" value="${esc(state.profile.name)}" placeholder="השם שלך"><button class="btn" id="save-name">שמירה</button></div>
+      </div>
+      <div class="card">
+        <h3>מראה</h3>
+        <div class="seg" id="mode">
+          ${[['system', 'לפי המכשיר'], ['light', 'בהיר'], ['dark', 'כהה']].map(([v, l]) => `<button data-mode="${v}" class="${theme.mode === v ? 'on' : ''}">${l}</button>`).join('')}
+        </div>
+        <div class="swatches" id="colors">
+          ${Object.entries(PALETTE).map(([k, p]) => `<button class="swatch ${theme.color === k ? 'on' : ''}" data-color="${k}" style="background:${p.light[0]}" aria-label="${esc(p.label)}" title="${esc(p.label)}">${theme.color === k ? ICON.check : ''}</button>`).join('')}
+        </div>
+      </div>
+      <div class="card">
+        <h3>שיתוף כל המתכונים</h3>
+        <p class="muted small">שליחת כל המתכונים שלך למשתמש/ת אחר/ת של Matkon. הם יתווספו אצלו/ה רק אחרי אישור.</p>
+        <button class="btn" id="share-all">שיתוף כל המתכונים</button>
+      </div>
+      <ul class="menu">
+        <li><a href="#/categories">ניהול קטגוריות</a></li>
+        <li><a href="#/backup">גיבוי, שחזור וייצוא</a></li>
+        <li><a href="#/trash">סל המחזור</a></li>
+        ${isAdmin() ? '<li><a href="#/users">ניהול משתמשים</a></li>' : ''}
+      </ul>
+      <div class="card">
+        <h3>עותק במכשיר הזה</h3>
+        <div class="seg" id="copy">
+          <button data-copy="keep" class="${deviceCopy() !== 'none' ? 'on' : ''}">לשמור</button>
+          <button data-copy="none" class="${deviceCopy() === 'none' ? 'on' : ''}">לא לשמור</button>
+        </div>
+        <p class="muted small">${COPY_TEXT}</p>
+      </div>
+      ${isAndroidBrowser ? `<div class="card"><h3>אפליקציה לטלפון</h3><p>עם גיבוי יומי אוטומטי וטיימר שמצלצל גם כשהיא סגורה.</p><a class="btn primary" href="${INSTALL_URL}">לדף ההתקנה</a></div>` : installEvent ? '<div class="card"><h3>התקנה</h3><p>התקנת Matkon כאפליקציה במחשב.</p><button class="btn primary" data-install>התקנה</button></div>' : ''}
+      <div class="card">
+        <p>מחובר/ת בתור <bdi dir="ltr">${esc(state.email)}</bdi></p>
+        <button class="btn" id="logout">יציאה מהחשבון</button>
+      </div>
+      <p class="muted small center">Matkon · גרסה <bdi>${VERSION}</bdi>${isApp ? ` · אפליקציה <bdi>${esc(phone.version)}</bdi>` : ''}</p>`
+  });
+  $('#logout').onclick = async () => { if (await confirmBox('יציאה מהחשבון', deviceCopy() === 'none' ? 'לצאת מהחשבון במכשיר הזה?' : 'לצאת מהחשבון? העותק שבמכשיר יישאר. אפשר לשנות את זה בהגדרות, ב"עותק במכשיר הזה".', 'יציאה')) logout(); };
+  $('#share-all').onclick = () => openShare(null);
+  $('#save-name').onclick = async () => {
+    const v = $('#my-name').value.trim();
+    if (!v) return toast('צריך למלא שם');
+    try { await saveMyName(v); toast('השם נשמר'); } catch (e) { console.error(e); toast('השמירה לא הצליחה'); }
+  };
+  const setLook = async t => {
+    applyTheme(t);
+    renderSettings();
+    try { await saveTheme(theme); } catch (e) { console.error(e); }
+  };
+  $('#mode').onclick = e => { const b = e.target.closest('[data-mode]'); if (b) setLook({ ...theme, mode: b.dataset.mode }); };
+  $('#colors').onclick = e => { const b = e.target.closest('[data-color]'); if (b) setLook({ ...theme, color: b.dataset.color }); };
+  $('#copy').onclick = e => { const b = e.target.closest('[data-copy]'); if (b && !b.classList.contains('on')) changeCopy(b.dataset.copy); };
+}
+
+// ---------- the copy kept on this device ----------
+
+const COPY_TEXT = 'עם עותק, המתכונים נפתחים גם בלי אינטרנט, אבל מי שמשתמש במכשיר הזה עלול להצליח לראות אותם, גם אחרי יציאה מהחשבון. במחשב משותף מומלץ לא לשמור. בכל מקרה, המתכונים שמורים בחשבון שלך.';
+
+async function changeCopy(mode) {
+  if (mode === 'none') toast('מוחק את העותק…', 4000);
+  try {
+    const res = await setDeviceCopy(mode);
+    if (res === 'pending') { toast('יש שינויים שעוד לא נשמרו בענן. התחברו לאינטרנט ונסו שוב.', 4500); return; }
+    if (res === 'reload') { location.reload(); return; }
+    if (location.hash === '#/settings') renderSettings();
+  } catch (e) { console.error(e); toast('השינוי לא הצליח. נסו שוב.'); }
+}
+// Asked once on each device, after the first sign-in.
+let askedCopy = false;
+async function askCopyOnce() {
+  if (askedCopy || deviceCopy() || !state.role) return;
+  askedCopy = true;
+  const v = await modal({
+    title: 'לשמור עותק של המתכונים במכשיר הזה?',
+    text: `${COPY_TEXT} אפשר לשנות את הבחירה בכל זמן בהגדרות.`,
+    buttons: [{ label: 'לשמור', value: 'keep', kind: 'primary' }, { label: 'לא לשמור', value: 'none' }]
+  });
+  if (v) changeCopy(v);
+}
+
+// ---------- recycle bin ----------
+
+function renderTrash() {
+  shell({ back: '#/settings', title: 'סל המחזור', body: `<p class="hint">מתכונים שנמחקו נשמרים כאן ${TRASH_DAYS} יום.</p><div id="trash"><p class="muted">טוען…</p></div>` });
+  const el = $('#trash');
+  let items = [];
+  const off = watchTrash(list => {
+    if (!list) { el.innerHTML = '<p class="empty muted">אין גישה לסל המחזור כרגע.</p>'; return; }
+    items = list;
+    el.innerHTML = list.length ? `<ul class="manage">${list.map(r => {
+      const left = Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - r.deletedAt) / 86400000));
+      return `<li><span>${esc(r.title)}<br><span class="muted small">${left === 1 ? 'יימחק תוך יום' : `יימחק בעוד <bdi>${left}</bdi> ימים`}</span></span>
+        <span class="acts"><button class="btn small" data-back="${esc(r.id)}">שחזור</button><button class="btn small danger" data-gone="${esc(r.id)}">מחיקה לצמיתות</button></span></li>`;
+    }).join('')}</ul>` : '<p class="empty muted">סל המחזור ריק.</p>';
+  });
+  window.addEventListener('hashchange', off, { once: true });
+  el.addEventListener('click', async e => {
+    const b = e.target.closest('[data-back]'), g = e.target.closest('[data-gone]');
+    const r = items.find(x => x.id === (b?.dataset.back || g?.dataset.gone));
+    if (!r) return;
+    try {
+      if (b) { await restoreFromTrash(r); toast('המתכון שוחזר'); }
+      else if (await confirmBox('מחיקה לצמיתות', `למחוק את "${r.title}" לצמיתות? אי אפשר יהיה לשחזר אותו מכאן.`, 'מחיקה', 'danger')) await deleteForever(r.id);
+    } catch (err) { console.error(err); toast('הפעולה לא הצליחה. נסו שוב.'); }
+  });
+}
+
+// ---------- backup, restore, export ----------
+
+const dateHe = d => d.split('-').reverse().map(Number).join('.');
+
+function renderBackup() {
+  const d = state.settings.drive;
+  shell({
+    back: '#/settings',
+    title: 'גיבוי, שחזור וייצוא',
+    body: `
+      <div class="card">
+        <h3>גיבוי ל־Google Drive</h3>
+        <p class="muted small">${d ? `הגיבוי האחרון: <bdi>${esc(dateHe(d.date))}</bdi>.` : 'עוד לא נעשה גיבוי.'} העותק נשמר בתיקייה Matkon ב־Drive שלך. האפליקציה רואה שם רק קבצים שהיא יצרה.</p>
+        ${isApp ? `<p><b>גיבוי יומי אוטומטי: ${phone.autoBackup ? 'פעיל' : 'כבוי'}</b></p>
+          ${phone.autoBackup ? '<button class="btn" id="auto-off">כיבוי</button>' : '<button class="btn primary" data-backup>הפעלה</button>'}` : ''}
+        <button class="btn ${isApp ? '' : 'primary'}" data-backup data-once="1">גיבוי עכשיו</button>
+        ${!isApp && d?.auto ? '<p class="muted small">הטלפון שלך מגבה לבד פעם ביום.</p>' : ''}
+      </div>
+      <div class="card">
+        <h3>שחזור מגיבוי</h3>
+        <p class="muted small">מתכונים שהוספת אחרי הגיבוי לא יימחקו.</p>
+        <button class="btn" id="list-backups">בחירת גיבוי</button>
+        <div id="backups"></div>
+      </div>
+      <div class="card">
+        <h3>ייצוא לקובץ</h3>
+        <p class="muted small">כל המתכונים בקובץ טקסט אחד, בלי ההערות והקטגוריות. אפשר לקרוא, להדפיס, לשלוח, וגם להדביק בחזרה לאפליקציה.</p>
+        <button class="btn" id="export">ייצוא כל המתכונים</button>
+      </div>`
+  });
+  if ($('#auto-off')) $('#auto-off').onclick = async () => { await setAutoBackup(false); renderBackup(); };
+  $('#export').onclick = async () => {
+    const list = sortedRecipes();
+    if (!list.length) return toast('אין מתכונים לייצוא');
+    const name = `Matkon-recipes-${new Date().toLocaleDateString('en-CA')}.txt`;
+    const text = '\ufeff' + recipesToText(list).replace(/\n/g, '\r\n');
+    if (isApp) {
+      try { await ask('saveText', { name, text }); toast(`${list.length} מתכונים נשמרו לקובץ`); } catch (e) { if (e.code !== 'app/cancelled') { console.error(e); toast('השמירה לא הצליחה'); } }
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(`${list.length} מתכונים נשמרו לקובץ`);
+  };
+  const listEl = $('#backups');
+  $('#list-backups').onclick = async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const files = await driveBackups();
+      listEl.innerHTML = files.length ? `<div class="chips wrap">${files.map(f => `<button class="chip" data-file="${esc(f.id)}"><bdi>${esc(dateHe(f.date))}</bdi></button>`).join('')}</div>` : '<p class="muted small">לא נמצאו גיבויים.</p>';
+    } catch (err) { driveError(err); }
+    btn.disabled = false;
+  };
+  listEl.onclick = async e => {
+    const f = e.target.closest('[data-file]');
+    if (!f) return;
+    try {
+      const { categories, missing, different } = await openBackup(f.dataset.file);
+      if (!missing.length && !different.length) return toast('כל המתכונים שבגיבוי כבר נמצאים אצלך, בלי הבדלים.', 3500);
+      const buttons = [];
+      if (missing.length) buttons.push({ label: `החזרת החסרים (${missing.length})`, value: 'missing', kind: 'primary' });
+      if (different.length) buttons.push({ label: missing.length ? 'החזרת הכול' : `החזרת הגרסה הקודמת (${different.length})`, value: 'all', kind: 'danger' });
+      buttons.push({ label: 'ביטול', value: null });
+      const v = await modal({
+        title: 'שחזור מגיבוי',
+        text: `חסרים אצלך ${missing.length} מתכונים, ו־${different.length} השתנו מאז הגיבוי.${different.length ? ' החזרה של מתכון שהשתנה תחליף את הגרסה הנוכחית שלו.' : ''}`,
+        buttons
+      });
+      if (!v) return;
+      const list = v === 'missing' ? missing : [...missing, ...different];
+      await restoreRecipes(list, categories);
+      toast(`${list.length} מתכונים שוחזרו`, 3500);
+    } catch (err) { driveError(err); }
+  };
+}
+
+// ---------- start ----------
+
+onChange(what => {
+  if (what === 'settings' && state.settings.theme && JSON.stringify(state.settings.theme) !== JSON.stringify(theme)) {
+    applyTheme(state.settings.theme);
+    if (location.hash === '#/settings') renderSettings();
+  }
+  if (what === 'profile' && location.hash === '#/settings' && document.activeElement?.id !== 'my-name') renderSettings();
+  if (what === 'recipes' || what === 'settings' || what === 'error') {
+    const h = location.hash || '#/';
+    if (h === '#/' || h === '#') drawHomeList();
+    else if (/^#\/r\/[^/]+$/.test(h) && !document.querySelector('.modal-wrap')) {
+      const id = h.split('/')[2];
+      if (state.recipes.has(id)) renderRecipe(id);
+    }
+  }
+  if (what === 'allowed' && location.hash === '#/users') renderUsers();
+  if (what === 'inbox') {
+    if (location.hash === '#/inbox') renderInbox();
+    else drawInboxBar();
+  }
+});
+
+appEl.innerHTML = '<div class="center-screen"><p class="muted">טוען…</p></div>';
+loadTimers();
+phoneReady.then(() => watchAuth(() => { route(); askCopyOnce(); }));
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').then(reg => {
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      nw && nw.addEventListener('statechange', () => {
+        if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+          toast('גרסה חדשה הותקנה. היא תופעל בפתיחה הבאה.', 4000);
+        }
+      });
+    });
+  }).catch(e => console.warn('sw', e));
+}

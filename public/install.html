@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matkon - התקנה</title>
+<meta name="description" content="אפליקציית המתכונים Matkon לאנדרואיד ולמחשב">
+<meta name="theme-color" content="#b5532f">
+<link rel="icon" href="./icons/icon-192.png">
+<style>
+  :root { color-scheme: light dark; --bg: #fbf7f2; --card: #fff; --text: #2b2320; --muted: #75675e; --line: #e8ddd2; --accent: #b5532f; --on: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1b1715; --card: #26211e; --text: #f2ebe5; --muted: #b3a79e; --line: #3b332e; --accent: #e07a52; --on: #1b1715; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 system-ui, "Segoe UI", Arial, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 40px 20px 56px; }
+  header { text-align: center; }
+  header img { border-radius: 24px; }
+  h1 { font-size: 38px; margin: 12px 0 0; }
+  h2 { font-size: 21px; margin: 36px 0 10px; }
+  p { margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 15px; }
+  .btn { display: block; margin: 24px 0 8px; padding: 16px; border-radius: 14px; background: var(--accent); color: var(--on); font-size: 19px; font-weight: 700; text-align: center; text-decoration: none; }
+  ol { margin: 0; padding-inline-start: 24px; }
+  li { margin-bottom: 12px; }
+  li b { display: block; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  .card p:last-child { margin: 0; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="./icons/icon-192.png" alt="" width="104" height="104">
+    <h1>Matkon</h1>
+    <p>כל המתכונים במקום אחד</p>
+  </header>
+
+  <a class="btn" href="https://github.com/fammyMozer/Matkon/releases/latest/download/Matkon.apk">הורדה ועדכון לאנדרואיד</a>
+  <p class="muted" id="version" style="text-align:center">אנדרואיד 8 ומעלה · חינם · נכנסים רק באישור</p>
+
+  <h2>איך מתקינים</h2>
+  <ol>
+    <li><b>לוחצים על "הורדה ועדכון לאנדרואיד"</b> הקובץ יורד לטלפון.</li>
+    <li><b>פותחים את הקובץ שירד</b> מההתראה, או מתיקיית ההורדות.</li>
+    <li><b>מאשרים התקנה מהדפדפן</b> אם הטלפון שואל: "הגדרות", מפעילים את האפשרות וחוזרים.</li>
+    <li><b>לוחצים "התקנה" ונכנסים</b> עם חשבון ה־Google שאליו קיבלתם את ההזמנה.</li>
+  </ol>
+  <p class="muted">אם מופיעה אזהרה שהאפליקציה לא מוכרת, זה כי היא לא נמצאת בחנות. לוחצים "פרטים נוספים" ואז "התקנה בכל זאת".</p>
+  <p class="muted">היה לך קודם אייקון של Matkon מהדפדפן? אפשר להסיר אותו. המתכונים שמורים בחשבון.</p>
+
+  <h2>במחשב</h2>
+  <div class="card">
+    <p>אין צורך בהתקנה. נכנסים עם אותו חשבון Google, ורואים ועורכים את אותם מתכונים:</p>
+    <p><a href="./" dir="ltr">fammymozer.github.io/Matkon</a></p>
+  </div>
+</main>
+<script>
+  fetch('https://api.github.com/repos/fammyMozer/Matkon/releases/latest').then(r => r.ok ? r.json() : null).then(d => {
+    if (d && d.tag_name) document.getElementById('version').textContent = 'גרסה ' + d.tag_name.replace(/^v/, '') + ' · ' + new Date(d.published_at).toLocaleDateString('he-IL') + ' · אנדרואיד 8 ומעלה';
+  }).catch(() => {});
+</script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "933442912119",
+    "project_id": "matkon-2d8be",
+    "storage_bucket": "matkon-2d8be.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:933442912119:android:b98ce61fb3b5a876736b72",
+        "android_client_info": {
+          "package_name": "com.matkon.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "933442912119-nq31sdl79cflt1dn6g6qqp7ik11pps3d.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.matkon.app",
+            "certificate_hash": "9f9629ae7e6c87a33a40ecdad195d840fd3c055c"
+          }
+        },
+        {
+          "client_id": "933442912119-04ej9aok8fh3e69v099dvqvo7gdk8ils.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAYef_hbTDt1rfLnQLTyu3h4EgMjYcT1Kc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "933442912119-04ej9aok8fh3e69v099dvqvo7gdk8ils.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
