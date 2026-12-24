@@ -1,4 +1,4 @@
-export const VERSION = '1.5.2';
+export const VERSION = '1.6.0';
 // The newest Android app. Raise it together with android/app/build.gradle.
 export const ANDROID_VERSION = '1.5.0';
 
@@ -22,17 +22,25 @@ export const firebaseConfig = {
 };
 
 export const DEFAULT_CATEGORIES = [
-  'מתוקים', 'חגים', 'בישול', 'אפייה', 'עוגות', 'עוגיות',
+  'מתוקים', 'חגים', 'בישול', 'אפייה', 'טיגון', 'תוספות', 'עוגות', 'עוגיות',
   'בצקים ולחמים', 'פשטידות', 'סלטים וממרחים', 'מרקים', 'רטבים', 'תבלינים',
   'בשרי', 'חלבי', 'פרווה', 'צמחוני', 'ללא גלוטן'
 ];
 
 // Categories come in groups. Choosing two in one group shows recipes of either one
-// (any), except in "מאפיינים", where a recipe must have both. Between groups: both.
+// (any), except in "תנאי מיוחד", where a recipe must have both. Between groups: both.
+// The id "traits" was used until 1.5.2 and must not come back: saved choices with it now
+// fall to the usual group of the category.
 export const GROUPS = [
-  { id: 'method', label: 'אופן הכנה', any: true, defaults: ['בישול', 'אפייה'] },
-  { id: 'dish', label: 'סוג המאכל', any: true, defaults: ['עוגות', 'עוגיות', 'בצקים ולחמים', 'פשטידות', 'סלטים וממרחים', 'מרקים', 'רטבים', 'תבלינים'] },
-  { id: 'traits', label: 'מאפיינים', any: false, defaults: ['מתוקים', 'חגים', 'בשרי', 'חלבי', 'פרווה', 'צמחוני', 'ללא גלוטן'] }
+  { id: 'meal', label: 'לאיזו ארוחה', any: true, defaults: ['בשרי', 'חלבי', 'פרווה'] },
+  { id: 'dish', label: 'מה להכין', any: true, defaults: ['עוגות', 'עוגיות', 'מתוקים', 'תוספות', 'סלטים', 'סלטים וממרחים', 'ממרחים', 'מרקים', 'פשטידות', 'בצקים ולחמים', 'רטבים', 'תבלינים'] },
+  { id: 'terms', label: 'תנאי מיוחד', any: false, defaults: ['חגים', 'ללא גלוטן', 'צמחוני'] },
+  { id: 'method', label: 'אופן הכנה', any: true, defaults: ['בישול', 'אפייה', 'טיגון'] }
 ];
+// One line in the filter that chooses all of these. "מתוקים" there means the other sweets:
+// a cake that is also marked "מתוקים" counts only as a cake. The recipes do not change.
+export const DESSERTS = { label: 'קינוחים', items: ['עוגות', 'עוגיות', 'מתוקים'], rest: 'מתוקים', restLabel: 'מתוקים אחרים' };
+// Kept in the recipes, but not offered in the filter ("חלבי" and "פרווה" together do the same).
+export const NOT_IN_FILTER = ['צמחוני'];
 // Offered in "צריך עוד", together with everything already written in a recipe.
 export const DEFAULT_TOOLS = ['קערה', 'קערה גדולה', 'תנור', 'מיקסר', 'מעבד מזון', 'סיר', 'סיר גדול', 'מחבת', 'תבנית', 'נייר אפייה', 'מיקרוגל', 'מטרפה', 'מערוך', 'משקל', 'בלנדר'];

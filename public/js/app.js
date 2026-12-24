@@ -1,4 +1,4 @@
-import { VERSION, ANDROID_VERSION, APK_URL, OWNER_EMAIL, APP_URL, INSTALL_URL, EMAILJS, GROUPS } from './config.js';
+import { VERSION, ANDROID_VERSION, APK_URL, OWNER_EMAIL, APP_URL, INSTALL_URL, EMAILJS, GROUPS, DESSERTS, NOT_IN_FILTER } from './config.js';
 import {
   isApp, isAndroidBrowser, app as phone, ready as phoneReady, ask, setAutoBackup, keepScreenOn, setBars, setAlarm, cancelAlarm, Recognition, hasSound, ringStart, ringStop
 } from './native.js';
@@ -622,9 +622,23 @@ function saveHome() {
 // The filter rows: the category groups, and how the dish is served.
 const SERVE = DETAILS.find(d => d.key === 'serve');
 function filterGroups() {
-  const groups = GROUPS.map(g => ({ ...g, items: categoriesIn(g), of: r => r.categories || [] }));
+  const groups = GROUPS.map(g => ({ ...g, items: categoriesIn(g).filter(c => !NOT_IN_FILTER.includes(c)), of: filterCats }));
   groups.push({ id: 'serve', label: 'הגשה', any: true, items: SERVE.options, of: r => (r.serve ? [r.serve] : []) });
   return groups;
+}
+// "מתוקים" on a cake or on cookies does not make them "other sweets".
+function filterCats(r) {
+  const cats = r.categories || [], { items, rest } = DESSERTS;
+  return cats.some(c => c !== rest && items.includes(c)) ? cats.filter(c => c !== rest) : cats;
+}
+// The kinds of dessert that this list has. One alone needs no line above it.
+const dessertsIn = g => { const d = DESSERTS.items.filter(c => g.items.includes(c)); return d.length > 1 ? d : []; };
+const filterName = c => (c === DESSERTS.rest ? DESSERTS.restLabel : c);
+// What is chosen in a list, as it is shown: all the desserts together are one choice.
+function picked(g) {
+  const on = chosen(g), d = dessertsIn(g);
+  const all = d.length && d.every(c => on.includes(c));
+  return [...(all ? [{ name: DESSERTS.label, values: d }] : []), ...on.filter(c => !(all && d.includes(c))).map(c => ({ name: filterName(c), values: [c] }))];
 }
 const chosen = g => (home.sel[g.id] || []).filter(x => g.items.includes(x));
 const fits = (r, g) => {
@@ -661,8 +675,9 @@ function renderHome() {
     drawHomeList();
   };
   const toggle = (group, v) => {
-    const now = home.sel[group] || [];
-    home.sel[group] = now.includes(v) ? now.filter(x => x !== v) : [...now, v];
+    // Several values together (all the desserts): off only when all of them are on.
+    const now = home.sel[group] || [], vs = v.split(',');
+    home.sel[group] = vs.every(x => now.includes(x)) ? now.filter(x => !vs.includes(x)) : [...new Set([...now, ...vs])];
     saveHome();
     drawHomeList();
   };
@@ -738,7 +753,7 @@ function drawHomeList() {
   const hits = r => query.parts.filter(p => partMatches(state.glossary, r, p, home.partial));
   const textOk = new Map(all.map(r => [r, hits(r)]));
   const full = all.filter(r => textOk.get(r).length === query.parts.length);
-  const active = groups.flatMap(g => chosen(g).map(v => ({ g, v })));
+  const active = groups.flatMap(g => picked(g).map(p => ({ g, ...p })));
 
   // The number next to a category: how many recipes of that kind fit everything else that is chosen.
   const toggleBtn = $('#toggle-filter');
@@ -751,17 +766,19 @@ function drawHomeList() {
   catsEl.innerHTML = !home.open ? '' : `<div class="filter-box">${groups.map(g => {
     if (!g.items.length || (g.id === 'serve' && !all.some(r => r.serve))) return '';
     const pool = full.filter(r => groups.every(x => (x === g && g.any) || fits(r, x)));
-    const on = chosen(g), open = home.list === g.id;
-    return `<div class="filter-list"><button data-list="${g.id}" aria-expanded="${open}"><b>${esc(g.label)}</b><span class="picked">${on.length ? esc(on.join(', ')) : 'הכול'}</span><span class="arrow" aria-hidden="true">${open ? '▲' : '▼'}</span></button>
-      ${open ? `<ul>${g.items.map(c => {
-        const n = pool.filter(r => g.of(r).includes(c)).length;
-        return `<li><label class="${n || on.includes(c) ? '' : 'none'}"><input type="checkbox" data-group="${g.id}" data-cat="${esc(c)}" ${on.includes(c) ? 'checked' : ''}><span>${esc(c)}</span><span class="count">${n}</span></label></li>`;
-      }).join('')}</ul>` : ''}</div>`;
+    const on = chosen(g), open = home.list === g.id, sweets = dessertsIn(g);
+    const line = (name, values, cls) => {
+      const n = pool.filter(r => values.some(c => g.of(r).includes(c))).length, some = values.some(c => on.includes(c)), every = values.every(c => on.includes(c));
+      return `<li class="${cls}"><label class="${n || some ? '' : 'none'}"><input type="checkbox" data-group="${g.id}" data-cat="${esc(values.join(','))}" ${every ? 'checked' : ''} ${some && !every ? 'data-some' : ''}><span>${esc(name)}</span><span class="count">${n}</span></label></li>`;
+    };
+    return `<div class="filter-list"><button data-list="${g.id}" aria-expanded="${open}"><b>${esc(g.label)}</b><span class="picked">${on.length ? esc(picked(g).map(p => p.name).join(', ')) : 'הכול'}</span><span class="arrow" aria-hidden="true">${open ? '▲' : '▼'}</span></button>
+      ${open ? `<p class="how">${g.any ? 'כל סימון מוסיף מתכונים' : 'המתכון צריך להתאים לכל מה שמסומן'}</p><ul>${sweets.length ? line(DESSERTS.label, sweets, 'parent') + sweets.map(c => line(filterName(c), [c], 'child')).join('') : ''}${g.items.filter(c => !sweets.includes(c)).map(c => line(filterName(c), [c], '')).join('')}</ul>` : ''}</div>`;
   }).join('')}
     <div class="row-btns"><button class="btn primary" data-filter-done>${fitting === 0 ? 'אין מתכונים מתאימים' : fitting === 1 ? 'הצגת מתכון אחד' : `הצגת ${fitting} מתכונים`}</button>${active.length ? '<button class="btn" data-filter-clear>ניקוי הכול</button>' : ''}</div></div>`;
   if (home.open) {
     const ul = $('ul', catsEl);
     if (ul) ul.scrollTop = top;
+    $$('[data-some]', catsEl).forEach(x => { x.indeterminate = true; });
     if (focused) $$('[data-cat]', catsEl).find(x => x.dataset.cat === focused)?.focus({ preventScroll: true });
   }
 
@@ -788,7 +805,7 @@ function drawHomeList() {
   const inFilter = r => groups.every(g => fits(r, g));
   const found = full.filter(inFilter);
   const filterBar = active.length
-    ? `<div class="filter-bar"><span>מסונן לפי:</span>${active.map(({ g, v }) => `<button class="chip on" data-group="${g.id}" data-unsel="${esc(v)}" aria-label="ביטול ${esc(v)}">${esc(v)} ✕</button>`).join('')}<button class="btn small" data-clear-all>ניקוי הכול</button></div>` : '';
+    ? `<div class="filter-bar"><span>מסונן לפי:</span>${active.map(({ g, name, values }) => `<button class="chip on" data-group="${g.id}" data-unsel="${esc(values.join(','))}" aria-label="ביטול ${esc(name)}">${esc(name)} ✕</button>`).join('')}<button class="btn small" data-clear-all>ניקוי הכול</button></div>` : '';
   const list = rows => `<ul class="names">${rows}</ul>`;
   const nothing = '<p class="empty muted">לא נמצאו מתכונים.</p>';
   if (query.list) {
@@ -1350,7 +1367,7 @@ function renderCategories() {
       </ul>
       <button class="btn primary" id="add-cat">+ קטגוריה חדשה</button>
       <p class="hint">מחיקת קטגוריה לא מוחקת את המתכונים שבה. שינוי שם מעדכן את כל המתכונים.</p>
-      <p class="hint">בסינון, שתי קטגוריות מאותה קבוצה מציגות מתכונים ששייכים לאחת מהן (עוגות או עוגיות). רק ב"מאפיינים" צריך את שתיהן (מתוקים וגם חגים).</p>`
+      <p class="hint">בסינון, שתי קטגוריות מאותה קבוצה מציגות מתכונים ששייכים לאחת מהן (עוגות או עוגיות). רק ב"תנאי מיוחד" צריך את שתיהן (חגים וגם ללא גלוטן).</p>`
   });
   const body = $('.content');
   body.addEventListener('change', async e => {
@@ -1520,9 +1537,10 @@ const HELP = [
     <p><b>לפי כמה רכיבים:</b> כותבים אותם עם פסיקים, למשל "תפוחי אדמה, קישוא וגזר". קודם מופיעים המתכונים שיש בהם הכול, ואחריהם מתכונים שיש בהם חלק, עם ציון מה חסר.</p>`],
   ['מילון מוצרים', `<p>בזכות המילון, "תפו״א" ו"תפוחי אדמה" נמצאים כאותו מוצר, ו"בצל" לא מוצא "אבקת מרק בצל". מוסיפים ומשנים שמות בהגדרות ← מילון מוצרים. המתכונים עצמם לא משתנים.</p>`],
   ['סינון וקטגוריות', `<p>הכפתור "סינון" פותח רשימות. לוחצים על רשימה כדי לפתוח אותה, ומסמנים בה דבר אחד או כמה:</p><ul>
-    <li>שניים מאותה רשימה, למשל עוגות ועוגיות: מתכונים ששייכים לאחד מהם.</li>
-    <li>שניים מרשימות שונות, למשל מרקים ובשרי: רק מתכונים ששייכים לשניהם.</li>
-    <li>ברשימה "מאפיינים", למשל מתוקים וללא גלוטן: רק מתכונים ששייכים לכל מה שסומן.</li></ul>
+    <li><b>לאיזו ארוחה</b> (בשרי, חלבי, פרווה): כל סימון מוסיף מתכונים. לארוחת בוקר מסמנים חלבי ופרווה.</li>
+    <li><b>מה להכין</b> (קינוחים, סלטים, מרקים ועוד): גם כאן כל סימון מוסיף. "קינוחים" מסמן יחד עוגות, עוגיות ומתוקים אחרים.</li>
+    <li><b>תנאי מיוחד</b> (חגים, ללא גלוטן): המתכון צריך להתאים לכל מה שמסומן.</li></ul>
+    <p>סימון ברשימה נוספת תמיד מצמצם: קינוחים ופרווה יחד מציג רק קינוחים פרווה.</p>
     <p>"הצגת המתכונים" בתחתית חוזר למסך הראשי. שם מופיע מה שסימנת, ולחיצה על ✕ מבטלת. המספר ליד כל קטגוריה מראה כמה מתכונים ממנה מתאימים לשאר הבחירות. מוסיפים, משנים ומעבירים קטגוריות בין רשימות בהגדרות ← ניהול קטגוריות.</p>`],
   ['דפדוף, הכנה ועריכה', `<ul>
     <li>לחיצה על שם מתכון פותחת אותו לקריאה.</li>

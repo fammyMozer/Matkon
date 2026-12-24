@@ -355,3 +355,8 @@ details summary { cursor: pointer; font-weight: 600; }
 .group-sel { width: auto; min-height: 36px; padding: 4px 8px; font-size: .9rem; }
 .modal textarea.field { overflow: auto; }
 @media (max-width: 560px) { .row3 { grid-template-columns: 1fr; } }
+
+/* ---------- 1.6.0 ---------- */
+.filter-list .how { margin: 0; padding: 0 14px 10px; color: var(--muted); font-size: .85rem; }
+.filter-list .parent span:first-of-type { font-weight: 700; }
+.filter-list .child label { padding-inline-start: 40px; }

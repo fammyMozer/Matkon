@@ -221,8 +221,8 @@ function startData() {
 }
 
 // Categories that were added to the app after a list was saved. Once the list is saved again, it is taken as it is.
-const CAT_VERSION = 3;
-const ADDED = { 2: ['ללא גלוטן'], 3: ['בשרי', 'פרווה'] };
+const CAT_VERSION = 4;
+const ADDED = { 2: ['ללא גלוטן'], 3: ['בשרי', 'פרווה'], 4: ['טיגון', 'תוספות'] };
 function withNewCategories(d) {
   if (!Array.isArray(d.categories)) return [...DEFAULT_CATEGORIES];
   const added = Object.entries(ADDED).filter(([v]) => (d.catVersion || 1) < v).flatMap(([, c]) => c);
