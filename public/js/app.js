@@ -2107,7 +2107,7 @@ function renderUsers() {
 // ---------- help ----------
 
 const HELP = [
-  ['התקנה בטלפון ובמחשב', `<p><b>טלפון אנדרואיד:</b> פותחים את <a class="ext" href="${INSTALL_URL}">דף ההתקנה</a>, מורידים את האפליקציה ומתקינים. כשיוצאת גרסה חדשה מופיע כפתור "עדכון" במסך הפתיחה ובהגדרות.</p><p><b>מחשב:</b> נכנסים בדפדפן ל־<bdi dir="ltr">${APP_URL.replace('https://', '')}</bdi> עם אותו חשבון Google. אותם מתכונים מופיעים בשני המקומות.</p>`],
+  ['התקנה בטלפון ובמחשב', `<p><b>טלפון אנדרואיד:</b> פותחים את <a class="ext" href="${INSTALL_URL}">דף ההתקנה</a>, מורידים את האפליקציה ומתקינים. כשיוצאת גרסה חדשה מופיע כפתור במסך הפתיחה ובהגדרות. כדי לבדוק מיד אם יש עדכון: הגדרות ← "בדיקת עדכון".</p><p><b>מחשב:</b> נכנסים בדפדפן ל־<bdi dir="ltr">${APP_URL.replace('https://', '')}</bdi> עם אותו חשבון Google. אותם מתכונים מופיעים בשני המקומות.</p>`],
   ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן. את המילה האחרונה מספיק להתחיל: "חומוס עדש" מוצא את "חומוס עדשים". אם הסינון מסתיר את מה שחיפשתם, מופיע כפתור "הצגה בלי הסינון". כדי למצוא גם חלקי מילים, מסמנים "מצא גם חלק ממילה".</p>
     <p><b>לפי כמה רכיבים:</b> כותבים אותם עם פסיקים, למשל "תפוחי אדמה, קישוא וגזר". קודם מופיעים המתכונים שיש בהם הכול, ואחריהם מתכונים שיש בהם חלק, עם ציון מה חסר.</p>`],
   ['מילון מוצרים', `<p>בזכות המילון, "תפו״א" ו"תפוחי אדמה" נמצאים כאותו מוצר, ו"בצל" לא מוצא "אבקת מרק בצל". מוסיפים ומשנים שמות בהגדרות ← מילון מוצרים. המתכונים עצמם לא משתנים.</p>`],
@@ -2218,16 +2218,20 @@ function renderSettings() {
         <p class="muted small">${COPY_TEXT}</p>
       </div>
       ${isAndroidBrowser ? `<div class="card"><h3>אפליקציה לטלפון</h3><p>עם גיבוי יומי אוטומטי וטיימר שמצלצל גם כשהיא סגורה.</p><a class="btn primary" href="${INSTALL_URL}">לדף ההתקנה</a></div>` : installEvent ? '<div class="card"><h3>התקנה</h3><p>התקנת Matkon כאפליקציה במחשב.</p><button class="btn primary" data-install>התקנה</button></div>' : ''}
-      ${isApp && phone.version ? `<div class="card">
-        <h3>גרסת האפליקציה</h3>
-        ${appOutdated() ? `<p>יש גרסה חדשה: <bdi>${ANDROID_VERSION}</bdi>. בטלפון מותקנת <bdi>${esc(phone.version)}</bdi>.</p><a class="btn primary" href="${APK_URL}" target="_blank">עדכון</a>` : `<p>האפליקציה מעודכנת (<bdi>${esc(phone.version)}</bdi>).</p>`}
-      </div>` : ''}
+      <div class="card">
+        <h3>גרסה ועדכונים</h3>
+        <p>הגרסה כאן: <bdi>${VERSION}</bdi></p>
+        <button class="btn" data-check-update>בדיקת עדכון</button>
+        ${appOutdated() ? `<p>יש גם גרסה חדשה להתקנה בטלפון: <bdi>${ANDROID_VERSION}</bdi>. מותקנת <bdi>${esc(phone.version)}</bdi>.</p><a class="btn primary" href="${APK_URL}" target="_blank">התקנה</a>`
+    : isApp && phone.version ? `<p class="muted small">האפליקציה המותקנת בטלפון: <bdi>${esc(phone.version)}</bdi>, אין צורך בהתקנה.</p>` : ''}
+      </div>
       <div class="card">
         <p>מחובר/ת בתור <bdi dir="ltr">${esc(state.email)}</bdi></p>
         <button class="btn" id="logout">יציאה מהחשבון</button>
       </div>
-      <p class="muted small center">Matkon · גרסה <bdi>${VERSION}</bdi>${isApp ? ` · אפליקציה <bdi>${esc(phone.version)}</bdi>` : ''}</p>`
+      <p class="center"><button class="ver-btn" data-check-update>Matkon · גרסה <bdi>${VERSION}</bdi></button></p>`
   });
+  $$('[data-check-update]').forEach(b => { b.onclick = checkUpdate; });
   $('#logout').onclick = async () => { if (await confirmBox('יציאה מהחשבון', deviceCopy() === 'none' ? 'לצאת מהחשבון במכשיר הזה?' : 'לצאת מהחשבון? העותק שבמכשיר יישאר. אפשר לשנות את זה בהגדרות, ב"עותק במכשיר הזה".', 'יציאה')) logout(); };
   $('#share-all').onclick = () => openShare(null);
   if (hasSound()) {
@@ -2429,11 +2433,39 @@ function newVersion() {
   $('button', bar).onclick = () => location.reload();
   document.body.appendChild(bar);
 }
+let updating = false;   // asked for by a touch, so nothing is in the middle
 if ('serviceWorker' in navigator) {
   const sw = navigator.serviceWorker;
   let old = !!sw.controller;   // on the first visit there is nothing to replace
-  sw.addEventListener('controllerchange', () => { if (old) newVersion(); old = true; });
-  sw.register('./sw.js').then(reg => {
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  sw.addEventListener('controllerchange', () => { if (updating) location.reload(); else if (old) newVersion(); old = true; });
+  sw.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+    const look = () => { if (!document.hidden) reg.update().catch(() => {}); };
+    look();   // the browser by itself may put it off, also after the app was closed
+    document.addEventListener('visibilitychange', look);
+    setInterval(look, 30 * 60000);
   }).catch(e => console.warn('sw', e));
+}
+
+// Settings: looks for a new version now, and moves to it.
+async function checkUpdate() {
+  if (updating) return;
+  toast('בודק אם יש עדכון…');
+  let latest;
+  try { latest = (await (await fetch(`./js/config.js?now=${Date.now()}`, { cache: 'no-store' })).text()).match(/\bVERSION = '([\d.]+)'/)[1]; }
+  catch { toast('הבדיקה לא הצליחה. צריך חיבור לאינטרנט.', 3500); return; }
+  if (!newer(latest, VERSION)) { toast(`הגרסה מעודכנת (${VERSION})`, 3500); return; }
+  updating = true;
+  toast(`מעדכן לגרסה ${latest}…`, 8000);
+  const reg = await navigator.serviceWorker?.getRegistration();
+  await reg?.update().catch(() => {});
+  // The new files may already be in place, with only this page still old.
+  if (reg && !reg.installing && !reg.waiting && await caches.has(`matkon-${latest}`)) { location.reload(); return; }
+  // Usually the new files take over and the page opens again. If not, start from clean files.
+  setTimeout(async () => {
+    try {
+      await reg?.unregister();
+      await Promise.all((await caches.keys()).filter(k => k.startsWith('matkon-')).map(k => caches.delete(k)));
+    } catch (e) { console.warn('update', e); }
+    location.reload();
+  }, 12000);
 }

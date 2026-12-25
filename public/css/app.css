@@ -492,3 +492,6 @@ details summary { cursor: pointer; font-weight: 600; }
 .bottom-bar .btn.big { min-height: 36px; padding-block: 3px; font-size: 1rem; }
 .content { padding-bottom: 90px; }
 .toast { bottom: calc(env(safe-area-inset-bottom) + 90px); }
+
+/* ---------- 1.8.9 ---------- */
+.ver-btn { border: 0; background: none; color: var(--muted); font-size: .85em; padding: 10px; text-decoration: underline; }

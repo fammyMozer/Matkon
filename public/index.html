@@ -15,5 +15,9 @@
   <div id="app"></div>
   <noscript>כדי להשתמש באפליקציה צריך להפעיל JavaScript.</noscript>
   <script type="module" src="./js/app.js"></script>
+  <script>
+    // This page always comes from the network, so it also wakes up older versions that do not look for updates by themselves.
+    if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(function (r) { if (r) r.update(); }).catch(function () {});
+  </script>
 </body>
 </html>
