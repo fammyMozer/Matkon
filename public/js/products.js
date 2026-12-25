@@ -250,6 +250,12 @@ export function productsOf(g, recipe) {
 // What was typed in the search box. "a, b וג" is a list of ingredients;
 // anything else is words that all have to appear.
 export function parseQuery(g, query) {
+  const q = splitQuery(g, query), last = q.parts[q.parts.length - 1];
+  // The last word is still being typed, unless it is a known product or something follows it.
+  if (last && !last.product && /[\p{L}\p{N}]["׳״']?$/u.test(query)) last.typing = true;
+  return q;
+}
+function splitQuery(g, query) {
   const known = s => g.byName.get(normalize(s));
   const part = s => { const product = known(s) || null; return { label: s, text: s, product, family: product && g.family(product) }; };
   const pieces = String(query || '').split(/[,،\n]/).map(s => s.trim()).filter(Boolean);
@@ -274,5 +280,5 @@ export function partMatches(g, recipe, p, partial) {
     for (const x of p.family) if (has.has(x)) return true;
     return matches(normalize(recipe.title), p.text, partial) || (partial && matches(recipe._search, p.text, true));
   }
-  return matches(recipe._search, p.text, partial);
+  return matches(recipe._search, p.text, partial, p.typing);
 }

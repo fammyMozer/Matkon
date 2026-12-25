@@ -99,12 +99,16 @@ export function matchesPrefixed(word) {
   return out;
 }
 
+// A word that is still being typed: "עדש" finds "עדשים" and "והעדשים".
+const startsWord = (token, q) => token.startsWith(q) || (q.length > 1 && matchesPrefixed(token).some(t => t.startsWith(q)));
+
 // Every word of the query has to appear, in the name or the ingredients.
-export function matches(text, query, partial) {
+// typing: the last word may also be only the beginning of a word.
+export function matches(text, query, partial, typing = false) {
   const words = normalize(query).split(' ').filter(Boolean);
   if (!words.length) return true;
   const tokens = text.split(' ');
-  return words.every(q => tokens.some(t => wordMatches(t, q, partial)));
+  return words.every((q, i) => tokens.some(t => wordMatches(t, q, partial) || (typing && i === words.length - 1 && startsWord(t, q))));
 }
 
 // ---------- details of a recipe: difficulty, times, tools ----------

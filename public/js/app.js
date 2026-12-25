@@ -719,6 +719,11 @@ function renderHome() {
   $('#list').addEventListener('click', e => {
     const u = e.target.closest('[data-unsel]');
     if (u) toggle(u.dataset.group, u.dataset.unsel);
+    if (e.target.closest('[data-no-filter]')) { home.sel = {}; saveHome(); drawHomeList(); }
+  });
+  $('.content').addEventListener('click', e => {
+    const r = state.recipes.get(e.target.closest('[data-add]')?.dataset.add);
+    if (r) chooseList(r);
   });
   $('#cats').addEventListener('change', e => { if (e.target.dataset.cat) toggle(e.target.dataset.group, e.target.dataset.cat); });
   $('#cats').addEventListener('click', e => {
@@ -842,7 +847,10 @@ function drawHomeList() {
   const filterBar = active.length
     ? `<div class="filter-bar"><span>מסונן לפי:</span>${active.map(({ g, name, values }) => `<button class="chip on" data-group="${g.id}" data-unsel="${esc(values.join(','))}" aria-label="ביטול ${esc(name)}">${esc(name)} ✕</button>`).join('')}</div>` : '';
   const list = rows => `<ul class="names">${rows}</ul>`;
-  const nothing = '<p class="empty muted">לא נמצאו מתכונים.</p>';
+  // The search did find recipes, and only the filter hides them.
+  const hidden = home.q.trim() && active.length && !found.length ? full.length : 0;
+  const outside = `<div class="empty"><p>${hidden === 1 ? 'נמצא מתכון אחד מחוץ לסינון.' : `נמצאו <bdi>${hidden}</bdi> מתכונים מחוץ לסינון.`}</p><button class="btn" data-no-filter>הצגה בלי הסינון</button></div>`;
+  const nothing = hidden ? outside : '<p class="empty muted">לא נמצאו מתכונים.</p>';
   if (query.list) {
     // Several ingredients: first the recipes that have them all, then those that miss some.
     const missing = r => query.parts.filter(p => !textOk.get(r).includes(p));
@@ -850,7 +858,7 @@ function drawHomeList() {
     const some = all.filter(r => inFilter(r) && textOk.get(r).length < query.parts.length && textOk.get(r).length >= least)
       .sort((a, b) => missing(a).length - missing(b).length);
     listEl.innerHTML = filterBar
-      + `<h2 class="section-title">יש בהם הכול (<bdi>${found.length}</bdi>)</h2>${found.length ? list(found.map(r => nameItem(r)).join('')) : '<p class="muted small">אין מתכון עם כל הרכיבים האלה.</p>'}`
+      + `<h2 class="section-title">יש בהם הכול (<bdi>${found.length}</bdi>)</h2>${found.length ? list(found.map(r => nameItem(r)).join('')) : hidden ? outside : '<p class="muted small">אין מתכון עם כל הרכיבים האלה.</p>'}`
       + (some.length ? `<h2 class="section-title">יש בהם חלק (<bdi>${some.length}</bdi>)</h2>${list(some.map(r => nameItem(r, `חסר: ${missing(r).map(p => p.label).join(', ')}`)).join(''))}` : '');
     return;
   }
@@ -870,7 +878,7 @@ function titleCounts() {
 }
 function nameItem(r, note = '') {
   const dup = titleCounts()[normalize(r.title)] > 1;
-  return `<li><a href="#/r/${esc(r.id)}">${dot(r)}${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a></li>`;
+  return `<li class="with-add"><a href="#/r/${esc(r.id)}">${dot(r)}${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a><button data-add="${esc(r.id)}" aria-label="הוספת ${esc(r.title)} לרשימת הכנה" title="הוספה לרשימת הכנה">${ICON.plus}</button></li>`;
 }
 
 // ---------- going over many recipes: mark, rename, look, delete ----------
@@ -1989,7 +1997,7 @@ function renderUsers() {
 
 const HELP = [
   ['התקנה בטלפון ובמחשב', `<p><b>טלפון אנדרואיד:</b> פותחים את <a class="ext" href="${INSTALL_URL}">דף ההתקנה</a>, מורידים את האפליקציה ומתקינים. כשיוצאת גרסה חדשה מופיע כפתור "עדכון" במסך הפתיחה ובהגדרות.</p><p><b>מחשב:</b> נכנסים בדפדפן ל־<bdi dir="ltr">${APP_URL.replace('https://', '')}</bdi> עם אותו חשבון Google. אותם מתכונים מופיעים בשני המקומות.</p>`],
-  ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן. כדי למצוא גם חלקי מילים, מסמנים "מצא גם חלק ממילה".</p>
+  ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן. את המילה האחרונה מספיק להתחיל: "חומוס עדש" מוצא את "חומוס עדשים". אם הסינון מסתיר את מה שחיפשתם, מופיע כפתור "הצגה בלי הסינון". כדי למצוא גם חלקי מילים, מסמנים "מצא גם חלק ממילה".</p>
     <p><b>לפי כמה רכיבים:</b> כותבים אותם עם פסיקים, למשל "תפוחי אדמה, קישוא וגזר". קודם מופיעים המתכונים שיש בהם הכול, ואחריהם מתכונים שיש בהם חלק, עם ציון מה חסר.</p>`],
   ['מילון מוצרים', `<p>בזכות המילון, "תפו״א" ו"תפוחי אדמה" נמצאים כאותו מוצר, ו"בצל" לא מוצא "אבקת מרק בצל". מוסיפים ומשנים שמות בהגדרות ← מילון מוצרים. המתכונים עצמם לא משתנים.</p>`],
   ['סינון וקטגוריות', `<p>הכפתור "סינון" פותח רשימות. לוחצים על רשימה כדי לפתוח אותה, ומסמנים בה דבר אחד או כמה:</p><ul>
@@ -2012,7 +2020,7 @@ const HELP = [
     <p>כשהשיפור הצליח, מסמנים "מוכר ומוצלח" וההערה נמחקת. כדי לסמן הרבה מתכונים ברצף: הגדרות ← סימון מתכונים מוכרים ומוצלחים. שם לחיצה על העיגול מסמנת, לחיצה על השם משנה אותו, והעין מציגה את המתכון ומאפשרת למחוק אותו. אפשר גם לסנן לפי העיגולים, ברשימה "מה כבר ניסיתי". הסימון אישי ולא עובר בשיתוף.</p>`],
   ['רשימות הכנה', `<p>מתכננים אירוע? מרכזים ברשימה את כל מה שרוצים להכין, ומסמנים V על מה שכבר בוצע.</p><ul>
     <li><b>יצירה:</b> "רשימות הכנה" במסך הפתיחה, ואז "רשימה חדשה". נותנים שם, ואם רוצים גם תאריך.</li>
-    <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להוסיף שורה חופשית, או ללחוץ "הוספה לרשימה" בתוך מתכון.</li>
+    <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להוסיף שורה חופשית, או ללחוץ "הוספה לרשימה" בתוך מתכון. במסך הפתיחה ובתוצאות החיפוש, ה־+ שליד כל מתכון מוסיף אותו לרשימה.</li>
     <li><b>סימון:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
     <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
     <li><b>עריכת הרשימה:</b> שינוי סדר, הסרה, שינוי שם ותאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
