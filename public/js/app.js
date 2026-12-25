@@ -574,6 +574,7 @@ const ICON = {
   list: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M3.5 6.5l1.6 1.6L8 5M3.5 12.5l1.6 1.6L8 11M3.5 18.5l1.6 1.6L8 17M11.5 6.5h9M11.5 12.5h9M11.5 18.5h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   up: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   down: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 6.5h16V20H4zM4 10.5h16M8 3.5v5M16 3.5v5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   share: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="18" cy="5.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="18.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.2 10.8l7.6-4M8.2 13.2l7.6 4" stroke="currentColor" stroke-width="2"/></svg>',
   timer: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="13.5" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9.5v4l2.5 2M9.5 2.8h5M12 2.8V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   inbox: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M3.5 13.5l2.6-7.2A1.5 1.5 0 017.5 5.3h9a1.5 1.5 0 011.4 1l2.6 7.2V19a1 1 0 01-1 1h-15a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
@@ -1159,7 +1160,18 @@ function renderCook(id) {
 
 const SAVE_FAILED = 'השמירה לא הצליחה. בדקו את החיבור ונסו שוב.';
 const trySave = async p => { try { await p; return true; } catch (e) { console.error(e); toast(SAVE_FAILED); return false; } };
-const dayName = d => (d ? new Date(`${d}T12:00`).toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'long' }) : '');
+// Dates are kept as YYYY-MM-DD and shown as DD/MM/YY.
+const shortDate = d => (d ? d.slice(2).split('-').reverse().join('/') : '');
+const dateHtml = d => (d ? `<bdi dir="ltr">${esc(shortDate(d))}</bdi>` : '');
+// What was typed, as YYYY-MM-DD. '' when empty, null when it is not a date.
+function readDate(s) {
+  if (!s.trim()) return '';
+  const m = s.trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/) || s.trim().match(/^(\d{2})(\d{2})(\d{2})$/);
+  if (!m) return null;
+  const iso = `${m[3].length === 2 ? '20' : ''}${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  const d = new Date(`${iso}T12:00Z`);
+  return !isNaN(d) && d.toISOString().slice(0, 10) === iso ? iso : null;
+}
 const progress = l => (l.items.length ? `<bdi>${l.items.filter(x => x.done).length}</bdi> מתוך <bdi>${l.items.length}</bdi> בוצעו` : 'רשימה ריקה');
 const setLastList = id => { try { localStorage.setItem('lastList', id); } catch { /* ignore */ } };
 const asEntry = r => ({ r: r.id, title: r.title });
@@ -1185,11 +1197,18 @@ function listDialog(title, { name = '', date = '' } = {}, yes = 'שמירה') {
     wrap.className = 'modal-wrap';
     wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true"><h2>${esc(title)}</h2>
       <label class="lbl">שם הרשימה<input class="field" name="name" value="${esc(name)}" placeholder="למשל: ארוחת בוקר" autocomplete="off"></label>
-      <label class="lbl">תאריך (לא חובה)<input class="field" name="date" type="date" value="${esc(date)}"></label>
+      <label class="lbl" for="list-date">תאריך (לא חובה)</label>
+      <div class="date-line"><input class="field" id="list-date" name="date" dir="ltr" inputmode="numeric" placeholder="DD/MM/YY" maxlength="10" value="${esc(shortDate(date))}" autocomplete="off"><span class="mini date-pick">${ICON.calendar}<input type="date" name="pick" value="${esc(date)}" aria-label="בחירה מלוח שנה"></span></div>
       <div class="modal-actions"><button class="btn primary">${esc(yes)}</button><button type="button" class="btn" data-no>ביטול</button></div></form>`;
     document.body.appendChild(wrap);
     const f = $('form', wrap);
     f.elements.name.focus();
+    f.elements.pick.addEventListener('change', e => { f.elements.date.value = shortDate(e.target.value); });
+    f.elements.date.addEventListener('input', e => {
+      const x = e.target;
+      if (!e.inputType?.startsWith('delete') && /^\d{2}(\/\d{2})?$/.test(x.value)) x.value += '/';
+      if (readDate(x.value)) f.elements.pick.value = readDate(x.value);
+    });
     const done = v => { wrap.remove(); window.removeEventListener('hashchange', leave); resolve(v); };
     const leave = () => done(null);
     window.addEventListener('hashchange', leave);
@@ -1198,7 +1217,9 @@ function listDialog(title, { name = '', date = '' } = {}, yes = 'שמירה') {
       e.preventDefault();
       const v = f.elements.name.value.trim();
       if (!v) { toast('צריך לתת לרשימה שם'); f.elements.name.focus(); return; }
-      done({ name: v, date: f.elements.date.value });
+      const day = readDate(f.elements.date.value);
+      if (day === null) { toast('התאריך לא תקין. כותבים אותו כך: 26/12/26'); f.elements.date.focus(); return; }
+      done({ name: v, date: day });
     });
   });
 }
@@ -1224,7 +1245,7 @@ function renderLists() {
   redraw = () => {
     const all = sortedLists();
     $('#lists').innerHTML = !state.listsReady ? '<p class="muted">טוען…</p>' : (all.length
-      ? `<ul class="names lists">${all.map(l => `<li><a href="#/list/${esc(l.id)}"><b>${esc(l.name)}</b><span class="miss">${[dayName(l.date), progress(l)].filter(Boolean).join(' · ')}</span></a></li>`).join('')}</ul>`
+      ? `<ul class="names lists">${all.map(l => `<li><a href="#/list/${esc(l.id)}"><b>${esc(l.name)}</b><span class="miss">${[dateHtml(l.date), progress(l)].filter(Boolean).join(' · ')}</span></a></li>`).join('')}</ul>`
       : '<p class="empty muted">עוד אין רשימות. ברשימה אפשר לרכז את כל מה שמתכננים להכין לאירוע, ולסמן V על מה שכבר בוצע.</p>') + cookingNowHtml();
   };
   redraw();
@@ -1268,7 +1289,7 @@ function renderList(id) {
     const focus = document.activeElement?.closest?.('[data-line]')?.dataset.line;
     const which = ['data-tick', 'data-up', 'data-down'].find(a => document.activeElement?.hasAttribute(a));
     el.innerHTML = `<h1 class="recipe-title">${esc(l.name)}</h1>
-      <p class="muted plan-info">${[dayName(l.date), progress(l)].filter(Boolean).join(' · ')}</p>
+      <p class="muted plan-info">${[dateHtml(l.date), progress(l)].filter(Boolean).join(' · ')}</p>
       ${editing ? '<button class="btn small" data-rename>שינוי שם ותאריך</button>' : ''}
       ${l.items.length ? `<ul class="plan">${open.map(line).join('')}${done.length ? `<li class="done-sep">בוצע</li>${done.map(line).join('')}` : ''}</ul>` : ''}`;
     $('#plan-now').innerHTML = editing ? '' : cookingNowHtml(l);
@@ -1372,7 +1393,7 @@ function chooseList(r) {
   const wrap = document.createElement('div');
   wrap.className = 'modal-wrap';
   wrap.innerHTML = `<div class="modal preview" role="dialog" aria-modal="true"><h2>לאיזו רשימה להוסיף?</h2>
-    <ul class="menu">${sortedLists().map(l => { const has = l.items.some(x => x.r === r.id); return `<li><button data-id="${esc(l.id)}" ${has ? 'disabled' : ''}>${esc(l.name)}<span class="miss">${has ? 'כבר ברשימה' : esc(dayName(l.date))}</span></button></li>`; }).join('')}</ul>
+    <ul class="menu">${sortedLists().map(l => { const has = l.items.some(x => x.r === r.id); return `<li><button data-id="${esc(l.id)}" ${has ? 'disabled' : ''}>${esc(l.name)}<span class="miss">${has ? 'כבר ברשימה' : dateHtml(l.date)}</span></button></li>`; }).join('')}</ul>
     <div class="modal-actions"><button class="btn primary" data-new>רשימה חדשה</button><button class="btn" data-no>ביטול</button></div></div>`;
   document.body.appendChild(wrap);
   const close = () => { wrap.remove(); window.removeEventListener('hashchange', close); };
