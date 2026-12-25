@@ -275,7 +275,7 @@ function readLists(raw) {
   return new Map(Object.entries(raw || {}).filter(([, l]) => l && l.name).map(([id, l]) => [id, {
     id, name: l.name, date: l.date || '', created: l.created || 0,
     items: Object.entries(l.items || {}).filter(([, x]) => x && (x.r || x.text))
-      .map(([iid, x]) => ({ id: iid, r: x.r || '', title: x.title || '', text: x.text || '', done: !!x.done, pos: x.pos || 0 }))
+      .map(([iid, x]) => ({ id: iid, r: x.r || '', title: x.title || '', text: x.text || '', note: x.note || '', done: !!x.done, pos: x.pos || 0 }))
       .sort((a, b) => a.pos - b.pos || (a.id < b.id ? -1 : 1))
   }]));
 }
@@ -285,7 +285,7 @@ export const sortedLists = () => [...state.lists.values()].sort((a, b) => b.crea
 
 // entries: [{r, title}] for recipes, [{text}] for free lines
 const asItems = (entries, from) => Object.fromEntries(entries.map((x, i) => [newId(),
-  { ...(x.r ? { r: x.r, title: x.title || '' } : { text: x.text }), done: false, pos: from + i }]));
+  { ...(x.r ? { r: x.r, title: x.title || '' } : { text: x.text }), ...(x.note ? { note: x.note } : {}), done: false, pos: from + i }]));
 export async function createList(name, date, entries = []) {
   const id = newId();
   await writeLists({ [id]: { name, date, created: Date.now(), items: asItems(entries, 1) } });
@@ -295,16 +295,17 @@ export const saveList = (id, patch) => writeLists({ [id]: patch });
 export const deleteList = id => writeLists({ [id]: null });
 export const addToList = (l, entries) => saveList(l.id, { items: asItems(entries, Math.max(0, ...l.items.map(x => x.pos)) + 1) });
 export const saveLine = (listId, lineId, patch) => saveList(listId, { items: { [lineId]: patch } });
-export function moveLine(l, lineId, by) {
-  const ids = l.items.map(x => x.id), at = ids.indexOf(lineId), to = at + by;
-  if (at < 0 || to < 0 || to >= ids.length) return null;
-  [ids[at], ids[to]] = [ids[to], ids[at]];
-  return saveList(l.id, { items: Object.fromEntries(ids.map((id, i) => [id, { pos: i + 1 }])) });
+// ids: the lines that are not done, in their new order. The done lines keep their own places.
+export function orderLines(l, ids) {
+  const moved = new Set(ids);
+  let i = 0;
+  const all = l.items.map(x => (moved.has(x.id) ? ids[i++] : x.id));
+  return saveList(l.id, { items: Object.fromEntries(all.map((id, n) => [id, { pos: n + 1 }])) });
 }
 // The same shape as in the cloud, for the backup.
 const listsData = () => Object.fromEntries([...state.lists.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(l => [l.id, {
   name: l.name, date: l.date, created: l.created,
-  items: Object.fromEntries(l.items.map(({ id, r, title, text, done, pos }) => [id, { ...(r ? { r, title } : { text }), done, pos }]))
+  items: Object.fromEntries(l.items.map(({ id, r, title, text, note, done, pos }) => [id, { ...(r ? { r, title } : { text }), ...(note ? { note } : {}), done, pos }]))
 }]));
 
 // ---------- shared recipes ----------

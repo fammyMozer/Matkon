@@ -10,7 +10,7 @@ import {
   deviceCopy, setDeviceCopy, TRASH_DAYS, watchTrash, restoreFromTrash, deleteForever,
   backupDue, backupNow, driveBackups, openBackup, restoreRecipes,
   groupOf, categoriesIn, knownTools, saveProduct, setGood,
-  sortedLists, createList, saveList, deleteList, addToList, saveLine, moveLine
+  sortedLists, createList, saveList, deleteList, addToList, saveLine, orderLines
 } from './store.js';
 import { esc, ingredientHtml, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, linksOf, linkLine, recipesToText, DETAILS, detailLines, splitTools } from './text.js';
 import { parseQuery, partMatches, splitNames, DEFAULT_PRODUCTS } from './products.js';
@@ -572,8 +572,7 @@ const ICON = {
   home: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 10.5L12 4l8 6.5V20h-5.5v-6h-5v6H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   help: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.6 9.4a2.5 2.5 0 014.9.7c0 1.7-2.5 2.2-2.5 3.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17.2" r="1.2" fill="currentColor"/></svg>',
   list: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M3.5 6.5l1.6 1.6L8 5M3.5 12.5l1.6 1.6L8 11M3.5 18.5l1.6 1.6L8 17M11.5 6.5h9M11.5 12.5h9M11.5 18.5h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  up: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  down: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
   calendar: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 6.5h16V20H4zM4 10.5h16M8 3.5v5M16 3.5v5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   share: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="18" cy="5.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="18.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.2 10.8l7.6-4M8.2 13.2l7.6 4" stroke="currentColor" stroke-width="2"/></svg>',
   timer: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="13.5" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9.5v4l2.5 2M9.5 2.8h5M12 2.8V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
@@ -1261,7 +1260,6 @@ function renderLists() {
 
 function renderList(id) {
   setLastList(id);
-  let editing = false;
   shell({
     back: '#/lists',
     title: 'רשימת הכנה',
@@ -1273,7 +1271,7 @@ function renderList(id) {
       </div>
       <div id="plan-now"></div>
       <div class="row-btns" id="plan-acts" hidden>
-        <button class="btn" id="plan-edit"></button><button class="btn" id="plan-again">שימוש חוזר</button><button class="btn danger" id="plan-del">מחיקת הרשימה</button>
+        <button class="btn" id="plan-again">שימוש חוזר</button><button class="btn danger" id="plan-del">מחיקת הרשימה</button>
       </div>`
   });
   const el = $('#plan');
@@ -1283,28 +1281,46 @@ function renderList(id) {
     const name = x.r ? (r ? r.title : x.title) : x.text;
     const dup = r && r.source && titleCounts()[normalize(r.title)] > 1 ? ` <span class="src">${esc(r.source)}</span>` : '';
     const label = `<span class="txt">${esc(name)}</span>${dup}${gone ? ' <span class="src">המתכון נמחק</span>' : ''}${busy ? ' <span class="busy">בהכנה</span>' : ''}`;
-    if (editing) return `<li data-line="${esc(x.id)}">${x.r ? `<span class="what">${label}</span>` : `<button class="what" data-text title="שינוי הטקסט">${label}</button>`}
-      <button class="mini" data-up aria-label="העברת ${esc(name)} למעלה">${ICON.up}</button><button class="mini" data-down aria-label="העברת ${esc(name)} למטה">${ICON.down}</button><button class="mini" data-off aria-label="הסרת ${esc(name)} מהרשימה">${ICON.x}</button></li>`;
     return `<li data-line="${esc(x.id)}" class="${x.done ? 'done' : ''}"><button class="tick-btn" data-tick aria-pressed="${x.done}" aria-label="סימון ${esc(name)} כבוצע"><span class="tick">${ICON.check}</span></button>
-      ${r ? `<a class="what" href="#/r/${esc(r.id)}${busy ? '/cook' : ''}">${label}</a>` : `<button class="what" data-tick>${label}</button>`}</li>`;
+      <div class="cell">${r ? `<a class="what" href="#/r/${esc(r.id)}${busy ? '/cook' : ''}">${label}</a>` : `<button class="what" data-tick>${label}</button>`}${x.note ? `<button class="line-note" data-note title="שינוי ההערה">${esc(x.note)}</button>` : ''}</div>
+      ${x.done ? '' : `<button class="drag" data-more aria-label="${esc(name)}: גרירה לשינוי הסדר, לחיצה לאפשרויות" title="גרירה לשינוי הסדר">⠿</button>`}</li>`;
   };
+  let dragging = false, dropped = 0;
   redraw = () => {
+    if (dragging) return;   // it is drawn when the line is dropped
     if (!state.listsReady) { el.innerHTML = '<p class="muted">טוען…</p>'; return; }
     const l = list();
-    $('#plan-add').hidden = !l || editing;
+    $('#plan-add').hidden = !l;
     $('#plan-acts').hidden = !l;
     if (!l) { el.innerHTML = '<p class="empty">הרשימה לא נמצאה.</p>'; $('#plan-now').innerHTML = ''; return; }
-    const open = editing ? l.items : l.items.filter(x => !x.done), done = editing ? [] : l.items.filter(x => x.done);
+    const open = l.items.filter(x => !x.done), done = l.items.filter(x => x.done);
     const focus = document.activeElement?.closest?.('[data-line]')?.dataset.line;
-    const which = ['data-tick', 'data-up', 'data-down'].find(a => document.activeElement?.hasAttribute(a));
-    el.innerHTML = `<h1 class="recipe-title">${esc(l.name)}</h1>
-      <p class="muted plan-info">${[dateHtml(l.date), progress(l)].filter(Boolean).join(' · ')}</p>
-      ${editing ? '<button class="btn small" data-rename>שינוי שם ותאריך</button>' : ''}
-      ${l.items.length ? `<ul class="plan">${open.map(line).join('')}${done.length ? `<li class="done-sep">בוצע</li>${done.map(line).join('')}` : ''}</ul>` : ''}`;
-    $('#plan-now').innerHTML = editing ? '' : cookingNowHtml(l);
-    $('#plan-edit').textContent = editing ? 'סיום עריכה' : 'עריכת הרשימה';
+    const which = ['data-tick', 'data-more'].find(a => document.activeElement?.hasAttribute(a));
+    el.innerHTML = `<h1 class="recipe-title"><button class="plan-name" data-rename title="שינוי שם ותאריך">${esc(l.name)} ${ICON.pencil}</button></h1>
+      <p class="muted plan-info">${[l.date ? `<button class="plan-date" data-rename title="שינוי שם ותאריך">${dateHtml(l.date)}</button>` : '', progress(l)].filter(Boolean).join(' · ')}</p>
+      ${l.items.length ? `<div class="plan"><ul id="plan-open">${open.map(line).join('')}</ul>${done.length ? `<ul><li class="done-sep">בוצע</li>${done.map(line).join('')}</ul>` : ''}</div>` : ''}`;
+    $('#plan-now').innerHTML = cookingNowHtml(l);
     if (focus && which) $$('[data-line]', el).find(li => li.dataset.line === focus)?.querySelector(`[${which}]`)?.focus({ preventScroll: true });
+    if (open.length > 1) sortable($('#plan-open'));
   };
+  // The same dragging as in superNeat: by the handle at the end of the line.
+  async function sortable(ul) {
+    try { if (!window.Sortable) await import('./vendor/Sortable.min.js'); } catch (e) { console.error(e); return; }
+    if (!ul.isConnected) return;
+    window.Sortable.create(ul, {
+      handle: '.drag', animation: 150, forceFallback: true, fallbackTolerance: 3, ghostClass: 'drag-ghost', chosenClass: 'drag-chosen',
+      onStart: () => { dragging = true; },
+      onEnd: async e => {
+        dragging = false;
+        dropped = Date.now();
+        const l = list(), ids = $$('[data-line]', ul).map(li => li.dataset.line);
+        // Something changed on another device meanwhile: its lines stay in the list.
+        const now = l ? l.items.filter(x => !x.done).map(x => x.id) : [];
+        const order = [...ids.filter(x => now.includes(x)), ...now.filter(x => !ids.includes(x))];
+        if (!l || e.oldIndex === e.newIndex || !await trySave(orderLines(l, order))) redraw?.();
+      }
+    });
+  }
   redraw();
 
   el.addEventListener('click', async e => {
@@ -1318,14 +1334,34 @@ function renderList(id) {
     const x = l.items.find(i => i.id === e.target.closest('[data-line]')?.dataset.line);
     if (!x) return;
     if (e.target.closest('[data-tick]')) trySave(saveLine(id, x.id, { done: !x.done }));
-    if (e.target.closest('[data-up]')) trySave(moveLine(l, x.id, -1));
-    if (e.target.closest('[data-down]')) trySave(moveLine(l, x.id, 1));
-    if (e.target.closest('[data-off]')) trySave(saveLine(id, x.id, null));
-    if (e.target.closest('[data-text]')) {
-      const v = await promptBox('שינוי הטקסט', x.text);
-      if (typeof v === 'string' && v && v !== x.text) trySave(saveLine(id, x.id, { text: v }));
-    }
+    if (e.target.closest('[data-note]')) editNote(x);
+    if (e.target.closest('[data-more]') && Date.now() - dropped > 300) lineMenu(x);
   });
+  async function editNote(x) {
+    const v = await promptBox('הערה לשורה', x.note, 'למשל: להכין בערב');
+    if (typeof v === 'string' && v !== x.note && list()) trySave(saveLine(id, x.id, { note: v }));
+  }
+  async function lineMenu(x) {
+    const ids = () => (list()?.items || []).filter(i => !i.done).map(i => i.id);
+    const at = ids().indexOf(x.id), last = ids().length - 1;
+    const v = await modal({ title: x.r ? state.recipes.get(x.r)?.title || x.title : x.text, buttons: [
+      { label: x.note ? 'שינוי ההערה' : 'הוספת הערה', value: 'note', kind: 'primary' },
+      ...(at > 0 ? [{ label: 'למעלה', value: -1 }] : []), ...(at < last ? [{ label: 'למטה', value: 1 }] : []),
+      ...(x.r ? [] : [{ label: 'שינוי הטקסט', value: 'text' }]),
+      { label: 'הסרה מהרשימה', value: 'off', kind: 'danger' }, { label: 'ביטול', value: null }] });
+    if (!v || !list()) return;
+    if (v === 'off') { trySave(saveLine(id, x.id, null)); return; }
+    if (v === 'note') { editNote(x); return; }
+    if (v === 'text') {
+      const t = await promptBox('שינוי הטקסט', x.text);
+      if (typeof t === 'string' && t && t !== x.text) trySave(saveLine(id, x.id, { text: t }));
+      return;
+    }
+    const order = ids(), i = order.indexOf(x.id), to = i + v;
+    if (i < 0 || to < 0 || to >= order.length) return;
+    [order[i], order[to]] = [order[to], order[i]];
+    trySave(orderLines(list(), order));
+  }
   // While typing, the recipes that fit are offered below; "הוספה" adds the words as they are.
   const SUGGEST = 8;
   const suggest = () => {
@@ -1359,10 +1395,9 @@ function renderList(id) {
     suggest();
     if (!await trySave(addToList(list(), [{ text }])) && !input.value) input.value = text;
   });
-  $('#plan-edit').onclick = () => { editing = !editing; redraw(); window.scrollTo(0, 0); };
   $('#plan-again').onclick = async () => {
     const l = list();
-    const copy = l.items.filter(x => !x.r || !state.ready || state.recipes.has(x.r)).map(x => (x.r ? { r: x.r, title: state.recipes.get(x.r)?.title || x.title } : { text: x.text }));
+    const copy = l.items.filter(x => !x.r || !state.ready || state.recipes.has(x.r)).map(x => ({ ...(x.r ? { r: x.r, title: state.recipes.get(x.r)?.title || x.title } : { text: x.text }), note: x.note }));
     const made = await newList(copy, { name: l.name }, 'רשימה חדשה מאותם מתכונים');
     if (made) { toast('הרשימה החדשה מוכנה'); go(`#/list/${made}`); }
   };
@@ -2050,7 +2085,7 @@ const HELP = [
     <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להקליד בתיבה: המתכונים המתאימים מופיעים מתחתיה, ולחיצה מוסיפה אותם. הכפתור "הוספה" מוסיף את מה שהוקלד כשורה חופשית. אפשר גם ללחוץ "הוספה לרשימה" בתוך מתכון. במסך הפתיחה ובתוצאות החיפוש, ה־+ שליד כל מתכון מוסיף אותו לרשימה.</li>
     <li><b>סימון:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
     <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
-    <li><b>עריכת הרשימה:</b> שינוי סדר, הסרה, שינוי שם ותאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
+    <li><b>סידור:</b> גוררים את הידית ⠿ שבקצה השורה למעלה או למטה. לחיצה עליה בלי לגרור פותחת אפשרויות: הוספת הערה (למשל "להכין בערב"), הסרה מהרשימה ועוד. לחיצה על שם הרשימה משנה את השם ואת התאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
     <p>הרשימות אישיות, ומופיעות בטלפון ובמחשב.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
     <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],

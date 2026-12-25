@@ -1,10 +1,10 @@
 // Keeps the app's own files on the device, so it opens without internet.
 // The recipes themselves are kept offline by Firestore.
-const VERSION = '1.8.3';
+const VERSION = '1.8.4';
 const CACHE = `matkon-${VERSION}`;
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/store.js', './js/drive.js', './js/native.js', './js/text.js', './js/products.js', './js/config.js', './js/vendor/firebase.js',
+  './js/app.js', './js/store.js', './js/drive.js', './js/native.js', './js/text.js', './js/products.js', './js/config.js', './js/vendor/firebase.js', './js/vendor/Sortable.min.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'
 ];
 
