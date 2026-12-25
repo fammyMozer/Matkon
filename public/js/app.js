@@ -2221,10 +2221,9 @@ function renderSettings() {
       ${isAndroidBrowser ? `<div class="card"><h3>אפליקציה לטלפון</h3><p>עם גיבוי יומי אוטומטי וטיימר שמצלצל גם כשהיא סגורה.</p><a class="btn primary" href="${INSTALL_URL}">לדף ההתקנה</a></div>` : installEvent ? '<div class="card"><h3>התקנה</h3><p>התקנת Matkon כאפליקציה במחשב.</p><button class="btn primary" data-install>התקנה</button></div>' : ''}
       <div class="card">
         <h3>גרסה ועדכונים</h3>
-        <p>הגרסה כאן: <bdi>${VERSION}</bdi></p>
+        <p>גרסה <bdi>${VERSION}</bdi></p>
         <button class="btn" data-check-update>בדיקת עדכון</button>
-        ${appOutdated() ? `<p>יש גם גרסה חדשה להתקנה בטלפון: <bdi>${ANDROID_VERSION}</bdi>. מותקנת <bdi>${esc(phone.version)}</bdi>.</p><a class="btn primary" href="${APK_URL}" target="_blank">התקנה</a>`
-    : isApp && phone.version ? `<p class="muted small">האפליקציה המותקנת בטלפון: <bdi>${esc(phone.version)}</bdi>, אין צורך בהתקנה.</p>` : ''}
+        ${appOutdated() ? `<p>יש גם עדכון שצריך להתקין בטלפון. מתקינים מעל האפליקציה הקיימת, בלי להסיר אותה.</p><a class="btn primary" href="${APK_URL}" target="_blank">התקנה</a>` : ''}
       </div>
       <div class="card">
         <p>מחובר/ת בתור <bdi dir="ltr">${esc(state.email)}</bdi></p>
