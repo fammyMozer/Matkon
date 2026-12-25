@@ -461,10 +461,8 @@ details summary { cursor: pointer; font-weight: 600; }
 .plan .line-note { margin-top: -8px; padding: 0 0 10px 6px; padding-inline-start: 6px; border: 0; background: none; text-align: start; color: var(--accent); font-size: .88rem; overflow-wrap: anywhere; }
 .plan .done .line-note { color: var(--done); }
 
-/* ---------- 1.8.5 ---------- */
-.line-menu { width: min(290px, 100%); padding: 12px 0 6px; overflow: hidden; }
-.line-menu h2 { margin: 0; padding: 0 18px 10px; font-size: 1rem; color: var(--muted); }
-.line-menu button { display: block; width: 100%; min-height: 46px; padding: 8px 18px; border: 0; border-top: 1px solid var(--border); background: none; text-align: start; }
-.line-menu button:active { background: var(--accent-soft); }
-.line-menu .del { color: var(--danger); }
-.line-menu [data-do=""] { color: var(--muted); }
+/* ---------- 1.8.6 ---------- */
+#plan-mode { margin-bottom: 14px; }
+#plan-mode[hidden] { display: none; }
+.plan > ul > li:not(:has(.tick-btn)) .what { padding-inline-start: 14px; }
+.plan > ul > li:not(:has(.tick-btn)) .line-note { padding-inline-start: 14px; }

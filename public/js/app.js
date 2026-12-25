@@ -512,7 +512,7 @@ function route() {
   if (a === 'lists') return renderLists();
   if (a === 'list' && !b) return openCurrentList();
   if (a === 'list' && c === 'add') return renderPick(b);
-  if (a === 'list') return renderList(b);
+  if (a === 'list') return renderList(b, from === `#/list/${b}/add`);
   if (a === 'new') return renderEdit(null);
   if (a === 'add' && !b) return renderAdd();
   if (a === 'add' && b === 'paste') return renderPaste(false);
@@ -1070,7 +1070,7 @@ function cookSize() { const v = +localStorage.getItem('cookSize'); return v >= C
 function renderCook(id) {
   const r = state.recipes.get(id);
   if (!r) return waitFor(id, () => renderCook(id));
-  const back = cookFrom.get(id) || `#/r/${id}`;
+  const back = cookFrom.get(id) || cameFrom.get(id) || `#/r/${id}`;   // a recipe of a list goes back to the list
   shell({
     back,
     title: '',
@@ -1258,12 +1258,16 @@ function renderLists() {
   redraw();
 }
 
-function renderList(id) {
+// Two modes: working with the list (marking, opening recipes) and building it.
+// An empty list opens for building, any other for working. building: back from choosing recipes.
+function renderList(id, building = false) {
   setLastList(id);
+  let mode = building ? 'edit' : '';
   shell({
     back: '#/lists',
     title: 'רשימת הכנה',
-    body: `<div id="plan"></div>
+    body: `<div class="seg" id="plan-mode" hidden><button data-mode="work">הכנה</button><button data-mode="edit">עריכה</button></div>
+      <div id="plan"></div>
       <div id="plan-add" hidden>
         <button class="btn primary" data-go="#/list/${esc(id)}/add">הוספת מתכונים</button>
         <form class="name-row" id="free"><input class="field" placeholder="שם מתכון או שורה חופשית" aria-label="שם מתכון או שורה חופשית" autocomplete="off" enterkeyhint="done"><button class="btn">הוספה</button></form>
@@ -1281,27 +1285,32 @@ function renderList(id) {
     const name = x.r ? (r ? r.title : x.title) : x.text;
     const dup = r && r.source && titleCounts()[normalize(r.title)] > 1 ? ` <span class="src">${esc(r.source)}</span>` : '';
     const label = `<span class="txt">${esc(name)}</span>${dup}${gone ? ' <span class="src">המתכון נמחק</span>' : ''}${busy ? ' <span class="busy">בהכנה</span>' : ''}`;
-    return `<li data-line="${esc(x.id)}" class="${x.done ? 'done' : ''}"><button class="tick-btn" data-tick aria-pressed="${x.done}" aria-label="סימון ${esc(name)} כבוצע"><span class="tick">${ICON.check}</span></button>
-      <div class="cell"><button class="what" data-more aria-haspopup="dialog">${label}</button>${x.note ? `<button class="line-note" data-note title="שינוי ההערה">${esc(x.note)}</button>` : ''}</div>
-      ${x.done ? '' : `<button class="drag" aria-label="${esc(name)}: שינוי הסדר, בגרירה או בחצי המקלדת" title="גרירה לשינוי הסדר">⠿</button>`}</li>`;
+    const cls = x.done ? 'done' : '';
+    if (mode === 'edit') return `<li data-line="${esc(x.id)}" class="${cls}"><div class="cell"><button class="what" data-more aria-haspopup="dialog">${label}</button>${x.note ? `<button class="line-note" data-note title="שינוי ההערה">${esc(x.note)}</button>` : ''}</div>
+      <button class="drag" aria-label="${esc(name)}: שינוי הסדר, בגרירה או בחצי המקלדת" title="גרירה לשינוי הסדר">⠿</button></li>`;
+    return `<li data-line="${esc(x.id)}" class="${cls}"><button class="tick-btn" data-tick aria-pressed="${x.done}" aria-label="סימון ${esc(name)} כבוצע"><span class="tick">${ICON.check}</span></button>
+      <div class="cell">${r ? `<a class="what" href="#/r/${esc(r.id)}${busy ? '/cook' : ''}">${label}</a>` : `<span class="what">${label}</span>`}${x.note ? `<span class="line-note">${esc(x.note)}</span>` : ''}</div></li>`;
   };
   let dragging = false;
   redraw = () => {
     if (dragging) return;   // it is drawn when the line is dropped
     if (!state.listsReady) { el.innerHTML = '<p class="muted">טוען…</p>'; return; }
     const l = list();
-    $('#plan-add').hidden = !l;
-    $('#plan-acts').hidden = !l;
+    if (l && !mode) mode = l.items.length ? 'work' : 'edit';
+    const edit = mode === 'edit';
+    $('#plan-mode').hidden = !l;
+    $$('#plan-mode button').forEach(b => { b.classList.toggle('on', b.dataset.mode === mode); b.setAttribute('aria-pressed', b.dataset.mode === mode); });
+    $('#plan-add').hidden = $('#plan-acts').hidden = !l || !edit;
     if (!l) { el.innerHTML = '<p class="empty">הרשימה לא נמצאה.</p>'; $('#plan-now').innerHTML = ''; return; }
-    const open = l.items.filter(x => !x.done), done = l.items.filter(x => x.done);
+    const open = edit ? l.items : l.items.filter(x => !x.done), done = edit ? [] : l.items.filter(x => x.done);
     const focus = document.activeElement?.closest?.('[data-line]')?.dataset.line;
     const which = ['tick-btn', 'what', 'drag'].find(c => document.activeElement?.classList.contains(c));
-    el.innerHTML = `<h1 class="recipe-title"><button class="plan-name" data-rename title="שינוי שם ותאריך">${esc(l.name)} ${ICON.pencil}</button></h1>
-      <p class="muted plan-info">${[l.date ? `<button class="plan-date" data-rename title="שינוי שם ותאריך">${dateHtml(l.date)}</button>` : '', progress(l)].filter(Boolean).join(' · ')}</p>
+    el.innerHTML = `<h1 class="recipe-title">${edit ? `<button class="plan-name" data-rename title="שינוי שם ותאריך">${esc(l.name)} ${ICON.pencil}</button>` : esc(l.name)}</h1>
+      <p class="muted plan-info">${[l.date && edit ? `<button class="plan-date" data-rename title="שינוי שם ותאריך">${dateHtml(l.date)}</button>` : dateHtml(l.date), progress(l)].filter(Boolean).join(' · ')}</p>
       ${l.items.length ? `<div class="plan"><ul id="plan-open">${open.map(line).join('')}</ul>${done.length ? `<ul><li class="done-sep">בוצע</li>${done.map(line).join('')}</ul>` : ''}</div>` : ''}`;
-    $('#plan-now').innerHTML = cookingNowHtml(l);
+    $('#plan-now').innerHTML = edit ? '' : cookingNowHtml(l);
     if (focus && which) $$('[data-line]', el).find(li => li.dataset.line === focus)?.querySelector(`.${which}`)?.focus({ preventScroll: true });
-    if (open.length > 1) sortable($('#plan-open'));
+    if (edit && open.length > 1) sortable($('#plan-open'));
   };
   // The same dragging as in superNeat: by the handle at the end of the line.
   async function sortable(ul) {
@@ -1314,7 +1323,7 @@ function renderList(id) {
         dragging = false;
         const l = list(), ids = $$('[data-line]', ul).map(li => li.dataset.line);
         // Something changed on another device meanwhile: its lines stay in the list.
-        const now = l ? l.items.filter(x => !x.done).map(x => x.id) : [];
+        const now = l ? l.items.map(x => x.id) : [];
         const order = [...ids.filter(x => now.includes(x)), ...now.filter(x => !ids.includes(x))];
         if (!l || e.oldIndex === e.newIndex || !await trySave(orderLines(l, order))) redraw?.();
       }
@@ -1340,7 +1349,7 @@ function renderList(id) {
     const by = { ArrowUp: -1, ArrowDown: 1 }[e.key], l = list();
     if (!by || !l || !e.target.closest('.drag')) return;
     e.preventDefault();
-    const order = l.items.filter(i => !i.done).map(i => i.id), i = order.indexOf(e.target.closest('[data-line]').dataset.line), to = i + by;
+    const order = l.items.map(i => i.id), i = order.indexOf(e.target.closest('[data-line]').dataset.line), to = i + by;
     if (to < 0 || to >= order.length) return;
     [order[i], order[to]] = [order[to], order[i]];
     trySave(orderLines(l, order));
@@ -1349,30 +1358,17 @@ function renderList(id) {
     const v = await promptBox('הערה לשורה', x.note, 'למשל: להכין בערב');
     if (typeof v === 'string' && v !== x.note && list()) trySave(saveLine(id, x.id, { note: v }));
   }
-  function lineMenu(x) {
+  async function lineMenu(x) {
     const r = x.r && state.recipes.get(x.r);
-    const wrap = document.createElement('div');
-    wrap.className = 'modal-wrap';
-    wrap.innerHTML = `<div class="modal line-menu" role="dialog" aria-modal="true"><h2>${esc(r ? r.title : x.title || x.text)}</h2>
-      ${r ? `<button data-do="open">${cookState(r.id) ? 'המשך הכנה' : 'פתיחת המתכון'}</button>` : ''}
-      <button data-do="note">${x.note ? 'שינוי ההערה' : 'הוספת הערה'}</button>
-      <button data-do="off" class="del">מחיקה</button>
-      <button data-do="">ביטול</button></div>`;
-    document.body.appendChild(wrap);
-    $('button', wrap).focus();
-    const close = () => { wrap.remove(); window.removeEventListener('hashchange', close); };
-    window.addEventListener('hashchange', close);
-    wrap.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
-    wrap.addEventListener('click', async e => {
-      const b = e.target.closest('[data-do]');
-      if (e.target !== wrap && !b) return;
-      close();
-      const what = b?.dataset.do;
-      if (what === 'open') go(`#/r/${r.id}${cookState(r.id) ? '/cook' : ''}`);
-      if (what === 'note') editNote(x);
-      if (what === 'off' && await trySave(saveLine(id, x.id, null))) toast(r ? 'נמחק מהרשימה. המתכון עצמו נשאר.' : 'נמחק מהרשימה');
-    });
+    const v = await modal({ title: r ? r.title : x.title || x.text, buttons: [
+      { label: 'הערה', value: 'note', kind: 'primary' }, { label: 'מחיקה', value: 'off', kind: 'danger' }, { label: 'ביטול', value: null }] });
+    if (v === 'note') editNote(x);
+    if (v === 'off' && await trySave(saveLine(id, x.id, null))) toast(r ? 'נמחק מהרשימה. המתכון עצמו נשאר.' : 'נמחק מהרשימה');
   }
+  $('#plan-mode').onclick = e => {
+    const b = e.target.closest('[data-mode]');
+    if (b && b.dataset.mode !== mode) { mode = b.dataset.mode; redraw(); window.scrollTo(0, 0); }
+  };
   // While typing, the recipes that fit are offered below; "הוספה" adds the words as they are.
   const SUGGEST = 8;
   const suggest = () => {
@@ -2093,11 +2089,12 @@ const HELP = [
     <p>כשהשיפור הצליח, מסמנים "מוכר ומוצלח" וההערה נמחקת. כדי לסמן הרבה מתכונים ברצף: הגדרות ← סימון מתכונים מוכרים ומוצלחים. שם לחיצה על העיגול מסמנת, לחיצה על השם משנה אותו, והעין מציגה את המתכון ומאפשרת למחוק אותו. אפשר גם לסנן לפי העיגולים, ברשימה "מה כבר ניסיתי". הסימון אישי ולא עובר בשיתוף.</p>`],
   ['רשימות הכנה', `<p>מתכננים אירוע? מרכזים ברשימה את כל מה שרוצים להכין, ומסמנים V על מה שכבר בוצע.</p><ul>
     <li><b>יצירה:</b> "רשימות הכנה" במסך הפתיחה, ואז "רשימה חדשה". נותנים שם, ואם רוצים גם תאריך.</li>
-    <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להקליד בתיבה: המתכונים המתאימים מופיעים מתחתיה, ולחיצה מוסיפה אותם. הכפתור "הוספה" מוסיף את מה שהוקלד כשורה חופשית. אפשר גם ללחוץ "הוספה לרשימה" בתוך מתכון. במסך הפתיחה ובתוצאות החיפוש, ה־+ שליד כל מתכון מוסיף אותו לרשימה.</li>
-    <li><b>סימון:</b> לחיצה על הריבוע מסמנת V.</li>
-    <li><b>לחיצה על השם</b> פותחת תפריט קטן: פתיחת המתכון, הוספת הערה (למשל "להכין בערב") ומחיקה מהרשימה. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
+    <li><b>שני מצבים:</b> "הכנה" לעבודה ו"עריכה" לבניית הרשימה. עוברים ביניהם במתג שלמעלה.</li>
+    <li><b>במצב הכנה:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. החץ חזרה, גם מתוך ההכנה של המתכון, מחזיר לרשימה, ואפשר לעבור למתכון אחר. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
+    <li><b>במצב עריכה:</b> "הוספת מתכונים" מאפשר לסמן כמה יחד, ואפשר גם להקליד בתיבה ולבחור מהמתכונים שמופיעים מתחתיה. הכפתור "הוספה" מוסיף את מה שהוקלד כשורה חופשית. גוררים את הידית ⠿ כדי לסדר, ולוחצים על שם כדי להוסיף הערה (למשל "להכין בערב") או למחוק.</li>
+    <li><b>מחוץ לרשימה:</b> ה־+ שליד כל מתכון במסך הפתיחה ובתוצאות החיפוש, והכפתור "הוספה לרשימה" בתוך מתכון.</li>
     <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
-    <li><b>סידור:</b> גוררים את הידית ⠿ שבקצה השורה למעלה או למטה. לחיצה על שם הרשימה משנה את השם ואת התאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
+    <li><b>שינויים ברשימה עצמה,</b> במצב עריכה: לחיצה על שם הרשימה משנה את השם ואת התאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
     <p>הרשימות אישיות, ומופיעות בטלפון ובמחשב.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
     <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],

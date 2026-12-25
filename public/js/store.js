@@ -295,7 +295,7 @@ export const saveList = (id, patch) => writeLists({ [id]: patch });
 export const deleteList = id => writeLists({ [id]: null });
 export const addToList = (l, entries) => saveList(l.id, { items: asItems(entries, Math.max(0, ...l.items.map(x => x.pos)) + 1) });
 export const saveLine = (listId, lineId, patch) => saveList(listId, { items: { [lineId]: patch } });
-// ids: the lines that are not done, in their new order. The done lines keep their own places.
+// ids: the lines in their new order. A line that is not among them keeps its own place.
 export function orderLines(l, ids) {
   const moved = new Set(ids);
   let i = 0;
