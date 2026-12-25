@@ -1282,10 +1282,10 @@ function renderList(id) {
     const dup = r && r.source && titleCounts()[normalize(r.title)] > 1 ? ` <span class="src">${esc(r.source)}</span>` : '';
     const label = `<span class="txt">${esc(name)}</span>${dup}${gone ? ' <span class="src">המתכון נמחק</span>' : ''}${busy ? ' <span class="busy">בהכנה</span>' : ''}`;
     return `<li data-line="${esc(x.id)}" class="${x.done ? 'done' : ''}"><button class="tick-btn" data-tick aria-pressed="${x.done}" aria-label="סימון ${esc(name)} כבוצע"><span class="tick">${ICON.check}</span></button>
-      <div class="cell">${r ? `<a class="what" href="#/r/${esc(r.id)}${busy ? '/cook' : ''}">${label}</a>` : `<button class="what" data-tick>${label}</button>`}${x.note ? `<button class="line-note" data-note title="שינוי ההערה">${esc(x.note)}</button>` : ''}</div>
-      ${x.done ? '' : `<button class="drag" data-more aria-label="${esc(name)}: גרירה לשינוי הסדר, לחיצה לאפשרויות" title="גרירה לשינוי הסדר">⠿</button>`}</li>`;
+      <div class="cell"><button class="what" data-more aria-haspopup="dialog">${label}</button>${x.note ? `<button class="line-note" data-note title="שינוי ההערה">${esc(x.note)}</button>` : ''}</div>
+      ${x.done ? '' : `<button class="drag" aria-label="${esc(name)}: שינוי הסדר, בגרירה או בחצי המקלדת" title="גרירה לשינוי הסדר">⠿</button>`}</li>`;
   };
-  let dragging = false, dropped = 0;
+  let dragging = false;
   redraw = () => {
     if (dragging) return;   // it is drawn when the line is dropped
     if (!state.listsReady) { el.innerHTML = '<p class="muted">טוען…</p>'; return; }
@@ -1295,12 +1295,12 @@ function renderList(id) {
     if (!l) { el.innerHTML = '<p class="empty">הרשימה לא נמצאה.</p>'; $('#plan-now').innerHTML = ''; return; }
     const open = l.items.filter(x => !x.done), done = l.items.filter(x => x.done);
     const focus = document.activeElement?.closest?.('[data-line]')?.dataset.line;
-    const which = ['data-tick', 'data-more'].find(a => document.activeElement?.hasAttribute(a));
+    const which = ['tick-btn', 'what', 'drag'].find(c => document.activeElement?.classList.contains(c));
     el.innerHTML = `<h1 class="recipe-title"><button class="plan-name" data-rename title="שינוי שם ותאריך">${esc(l.name)} ${ICON.pencil}</button></h1>
       <p class="muted plan-info">${[l.date ? `<button class="plan-date" data-rename title="שינוי שם ותאריך">${dateHtml(l.date)}</button>` : '', progress(l)].filter(Boolean).join(' · ')}</p>
       ${l.items.length ? `<div class="plan"><ul id="plan-open">${open.map(line).join('')}</ul>${done.length ? `<ul><li class="done-sep">בוצע</li>${done.map(line).join('')}</ul>` : ''}</div>` : ''}`;
     $('#plan-now').innerHTML = cookingNowHtml(l);
-    if (focus && which) $$('[data-line]', el).find(li => li.dataset.line === focus)?.querySelector(`[${which}]`)?.focus({ preventScroll: true });
+    if (focus && which) $$('[data-line]', el).find(li => li.dataset.line === focus)?.querySelector(`.${which}`)?.focus({ preventScroll: true });
     if (open.length > 1) sortable($('#plan-open'));
   };
   // The same dragging as in superNeat: by the handle at the end of the line.
@@ -1312,7 +1312,6 @@ function renderList(id) {
       onStart: () => { dragging = true; },
       onEnd: async e => {
         dragging = false;
-        dropped = Date.now();
         const l = list(), ids = $$('[data-line]', ul).map(li => li.dataset.line);
         // Something changed on another device meanwhile: its lines stay in the list.
         const now = l ? l.items.filter(x => !x.done).map(x => x.id) : [];
@@ -1335,32 +1334,44 @@ function renderList(id) {
     if (!x) return;
     if (e.target.closest('[data-tick]')) trySave(saveLine(id, x.id, { done: !x.done }));
     if (e.target.closest('[data-note]')) editNote(x);
-    if (e.target.closest('[data-more]') && Date.now() - dropped > 300) lineMenu(x);
+    if (e.target.closest('[data-more]')) lineMenu(x);
+  });
+  el.addEventListener('keydown', e => {
+    const by = { ArrowUp: -1, ArrowDown: 1 }[e.key], l = list();
+    if (!by || !l || !e.target.closest('.drag')) return;
+    e.preventDefault();
+    const order = l.items.filter(i => !i.done).map(i => i.id), i = order.indexOf(e.target.closest('[data-line]').dataset.line), to = i + by;
+    if (to < 0 || to >= order.length) return;
+    [order[i], order[to]] = [order[to], order[i]];
+    trySave(orderLines(l, order));
   });
   async function editNote(x) {
     const v = await promptBox('הערה לשורה', x.note, 'למשל: להכין בערב');
     if (typeof v === 'string' && v !== x.note && list()) trySave(saveLine(id, x.id, { note: v }));
   }
-  async function lineMenu(x) {
-    const ids = () => (list()?.items || []).filter(i => !i.done).map(i => i.id);
-    const at = ids().indexOf(x.id), last = ids().length - 1;
-    const v = await modal({ title: x.r ? state.recipes.get(x.r)?.title || x.title : x.text, buttons: [
-      { label: x.note ? 'שינוי ההערה' : 'הוספת הערה', value: 'note', kind: 'primary' },
-      ...(at > 0 ? [{ label: 'למעלה', value: -1 }] : []), ...(at < last ? [{ label: 'למטה', value: 1 }] : []),
-      ...(x.r ? [] : [{ label: 'שינוי הטקסט', value: 'text' }]),
-      { label: 'הסרה מהרשימה', value: 'off', kind: 'danger' }, { label: 'ביטול', value: null }] });
-    if (!v || !list()) return;
-    if (v === 'off') { trySave(saveLine(id, x.id, null)); return; }
-    if (v === 'note') { editNote(x); return; }
-    if (v === 'text') {
-      const t = await promptBox('שינוי הטקסט', x.text);
-      if (typeof t === 'string' && t && t !== x.text) trySave(saveLine(id, x.id, { text: t }));
-      return;
-    }
-    const order = ids(), i = order.indexOf(x.id), to = i + v;
-    if (i < 0 || to < 0 || to >= order.length) return;
-    [order[i], order[to]] = [order[to], order[i]];
-    trySave(orderLines(list(), order));
+  function lineMenu(x) {
+    const r = x.r && state.recipes.get(x.r);
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `<div class="modal line-menu" role="dialog" aria-modal="true"><h2>${esc(r ? r.title : x.title || x.text)}</h2>
+      ${r ? `<button data-do="open">${cookState(r.id) ? 'המשך הכנה' : 'פתיחת המתכון'}</button>` : ''}
+      <button data-do="note">${x.note ? 'שינוי ההערה' : 'הוספת הערה'}</button>
+      <button data-do="off" class="del">מחיקה</button>
+      <button data-do="">ביטול</button></div>`;
+    document.body.appendChild(wrap);
+    $('button', wrap).focus();
+    const close = () => { wrap.remove(); window.removeEventListener('hashchange', close); };
+    window.addEventListener('hashchange', close);
+    wrap.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    wrap.addEventListener('click', async e => {
+      const b = e.target.closest('[data-do]');
+      if (e.target !== wrap && !b) return;
+      close();
+      const what = b?.dataset.do;
+      if (what === 'open') go(`#/r/${r.id}${cookState(r.id) ? '/cook' : ''}`);
+      if (what === 'note') editNote(x);
+      if (what === 'off' && await trySave(saveLine(id, x.id, null))) toast(r ? 'נמחק מהרשימה. המתכון עצמו נשאר.' : 'נמחק מהרשימה');
+    });
   }
   // While typing, the recipes that fit are offered below; "הוספה" adds the words as they are.
   const SUGGEST = 8;
@@ -2083,9 +2094,10 @@ const HELP = [
   ['רשימות הכנה', `<p>מתכננים אירוע? מרכזים ברשימה את כל מה שרוצים להכין, ומסמנים V על מה שכבר בוצע.</p><ul>
     <li><b>יצירה:</b> "רשימות הכנה" במסך הפתיחה, ואז "רשימה חדשה". נותנים שם, ואם רוצים גם תאריך.</li>
     <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להקליד בתיבה: המתכונים המתאימים מופיעים מתחתיה, ולחיצה מוסיפה אותם. הכפתור "הוספה" מוסיף את מה שהוקלד כשורה חופשית. אפשר גם ללחוץ "הוספה לרשימה" בתוך מתכון. במסך הפתיחה ובתוצאות החיפוש, ה־+ שליד כל מתכון מוסיף אותו לרשימה.</li>
-    <li><b>סימון:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
+    <li><b>סימון:</b> לחיצה על הריבוע מסמנת V.</li>
+    <li><b>לחיצה על השם</b> פותחת תפריט קטן: פתיחת המתכון, הוספת הערה (למשל "להכין בערב") ומחיקה מהרשימה. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
     <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
-    <li><b>סידור:</b> גוררים את הידית ⠿ שבקצה השורה למעלה או למטה. לחיצה עליה בלי לגרור פותחת אפשרויות: הוספת הערה (למשל "להכין בערב"), הסרה מהרשימה ועוד. לחיצה על שם הרשימה משנה את השם ואת התאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
+    <li><b>סידור:</b> גוררים את הידית ⠿ שבקצה השורה למעלה או למטה. לחיצה על שם הרשימה משנה את השם ואת התאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
     <p>הרשימות אישיות, ומופיעות בטלפון ובמחשב.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
     <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
