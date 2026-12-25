@@ -8,7 +8,7 @@ import {
   onSnapshot, writeBatch, serverTimestamp, arrayUnion, arrayRemove, increment
 } from './vendor/firebase.js';
 import { firebaseConfig, OWNER_EMAIL, DEFAULT_CATEGORIES, DEFAULT_TOOLS, GROUPS } from './config.js';
-import { searchText, sortHe, safeLink, DETAILS } from './text.js';
+import { searchText, sortHe, linksOf, DETAILS } from './text.js';
 import { buildGlossary } from './products.js';
 import { listBackups, readBackup, writeBackup } from './drive.js';
 import { isApp, app as phone, ask } from './native.js';
@@ -236,14 +236,17 @@ export function sortedRecipes() {
 }
 
 function cleanRecipe(r) {
+  const links = linksOf(r);
   return {
     title: (r.title || '').trim(),
     source: (r.source || '').trim(),
-    link: safeLink(r.link) || '',
+    link: links[0]?.url || '',
+    links: links.length > 1 || links[0]?.name ? links : [],   // only when the one link does not say it all
     yield: (r.yield || '').trim(),
     ...Object.fromEntries(DETAILS.map(d => [d.key, String(r[d.key] || '').trim()])),
     tools: [...new Set((r.tools || []).map(x => String(x).trim()).filter(Boolean))],
     notes: (r.notes || '').trim(),
+    good: !!r.good,
     categories: [...new Set(r.categories || [])],
     sections: (r.sections || []).map(s => ({
       title: (s.title || '').trim(),
@@ -255,16 +258,17 @@ function cleanRecipe(r) {
 
 // ---------- shared recipes ----------
 
-// The part of a recipe that is shared. Categories and notes stay personal.
+// The part of a recipe that is shared. Categories, notes and the "known and good" mark stay personal.
 export function contentOf(r) {
   const c = cleanRecipe(r);
   const out = { title: c.title, source: c.source, link: c.link, yield: c.yield, sections: c.sections };
   // Only what is filled in, so recipes shared before these fields existed still count as unchanged.
   DETAILS.forEach(d => { if (c[d.key]) out[d.key] = c[d.key]; });
   if (c.tools.length) out.tools = c.tools;
+  if (c.links.length) out.links = c.links;
   return out;
 }
-const NO_DETAILS = { ...Object.fromEntries(DETAILS.map(d => [d.key, ''])), tools: [] };
+const NO_DETAILS = { ...Object.fromEntries(DETAILS.map(d => [d.key, ''])), tools: [], links: [] };
 export function contentHash(content) {
   const s = JSON.stringify(content);
   let h = 5381;
@@ -307,6 +311,13 @@ export async function saveRecipe(r) {
   const ref = doc(userCol('recipes'));
   await settle(setDoc(ref, data));
   return ref.id;
+}
+
+// "Known and good". clearNotes: what had to be improved was improved.
+export function setGood(id, good, clearNotes = false) {
+  return settle(updateDoc(doc(db, 'users', state.user.uid, 'recipes', id), {
+    good, ...(clearNotes ? { notes: '' } : {}), updatedAt: serverTimestamp()
+  }));
 }
 
 // Share one recipe with another user of the app.
@@ -516,7 +527,7 @@ export async function openBackup(id) {
     const now = state.recipes.get(b.id) || (b.shareId && byShare(b.shareId));
     if (!now) { missing.push(b); return; }
     // A field that the backup does not know is not a difference, and restoring must not empty it.
-    const kept = Object.keys(NO_DETAILS).filter(k => b[k] === undefined && now[k] !== undefined);
+    const kept = [...Object.keys(NO_DETAILS), 'good'].filter(k => b[k] === undefined && now[k] !== undefined);
     b = { ...b, ...Object.fromEntries(kept.map(k => [k, now[k]])) };
     if (JSON.stringify(cleanRecipe(now)) !== JSON.stringify(cleanRecipe(b))) different.push({ ...b, id: now.id });
   });

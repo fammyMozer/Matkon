@@ -19,6 +19,13 @@ export function safeLink(s) {
   return null;
 }
 
+// The links of a recipe: [{name, url}]. Before 1.7.0 there was one link, without a name.
+export function linksOf(r) {
+  const list = Array.isArray(r.links) && r.links.length ? r.links : r.link ? [{ url: r.link }] : [];
+  return list.map(l => ({ name: String(l?.name || '').trim(), url: safeLink(l?.url) || '' })).filter(l => l.url);
+}
+export const linkLine = l => (l.name ? `${l.name}: ${l.url}` : l.url);
+
 // ---------- quantities ----------
 
 // Fixes quantities typed "backwards" in RTL text, so that the stored order is the
@@ -141,7 +148,11 @@ function stripStars(s) { return s.replace(/^\*+\s*|\s*\*+$/g, '').trim(); }
 function isStarLine(s) { return /^\*[^*].*\*$/.test(s) || /^\*\*.+\*\*$/.test(s); }
 // "== מילוי ==" opens a part that has its own ingredients and its own method.
 const PART = /^==\s*(.*?)\s*==$/;
-function isLink(s) { return /^https?:\/\/\S+$/i.test(s); }
+// A line with a link, alone or after its name: "סרטון: https://…"
+function readLink(s) {
+  const m = s.match(/^(?:([^:\d][^:]{0,24}):\s*)?(https?:\/\/\S+)$/i);
+  return m && { name: /^(?:מקור|קישור)$/.test((m[1] || '').trim()) ? '' : (m[1] || '').trim(), url: m[2] };
+}
 
 export function looksLikeIngredient(s) {
   if (!s) return false;
@@ -171,14 +182,15 @@ function parseOne(raw) {
   const lines = [...raw];
   while (lines.length && !lines[0]) lines.shift();
   const r = {
-    title: stripStars(lines.shift() || ''), source: '', link: '', yield: '',
+    title: stripStars(lines.shift() || ''), source: '', link: '', links: [], yield: '',
     timeNet: '', timeTotal: '', difficulty: '', effort: '', serve: '', tools: [],
     sections: [], notes: '', categories: [], flags: { ingredients: [], steps: [] }
   };
   const rest = [];
   let toolList = false, inSteps = false;
   for (const l of lines) {
-    if (isLink(l)) { if (!r.link) r.link = l; toolList = false; continue; }
+    const link = readLink(l);
+    if (link) { r.links.push(link); toolList = false; continue; }
     if (STEP_HEADER.test(l)) inSteps = true;
     const detail = readDetail(l);
     if (detail) { r[detail[0]] = detail[1]; toolList = false; continue; }
@@ -190,6 +202,7 @@ function parseOne(raw) {
     rest.push(l);
   }
   r.tools = [...new Set(r.tools)];
+  r.link = r.links[0]?.url || '';
 
   // Head: description / source lines, until the ingredients start.
   const head = [];
@@ -350,7 +363,8 @@ export function recipeToPaste(r) {
   const secs = (r.sections || []).map(s => ({
     title: one(s.title), ingredients: (s.ingredients || []).map(one).filter(Boolean), steps: (s.steps || []).map(one).filter(Boolean)
   }));
-  const tail = one(r.link) ? ['', one(r.link)] : [];
+  const links = linksOf(r).map(linkLine).map(one);
+  const tail = links.length ? ['', ...links] : [];
   const method = steps => (steps.length ? ['', 'אופן ההכנה:', ...steps.map((x, i) => `${i + 1}. ${x}`)] : []);
   // The simple layout, when it says everything: all the ingredients, then one method.
   const simple = [...head, ...secs.flatMap(s => (s.ingredients.length ? [...(s.title ? [`${s.title}:`] : []), ...s.ingredients] : [])), ...toolsLine,

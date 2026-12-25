@@ -1,6 +1,6 @@
-export const VERSION = '1.6.0';
+export const VERSION = '1.7.0';
 // The newest Android app. Raise it together with android/app/build.gradle.
-export const ANDROID_VERSION = '1.5.0';
+export const ANDROID_VERSION = '1.7.0';
 
 export const APP_URL = 'https://fammymozer.github.io/Matkon/';
 export const INSTALL_URL = `${APP_URL}install.html`;

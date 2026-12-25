@@ -4,7 +4,7 @@ plugins {
 }
 
 // The version people see. Keep it equal to ANDROID_VERSION in public/js/config.js.
-def appVersion = "1.5.0"
+def appVersion = "1.7.0"
 def parts = appVersion.tokenize(".").collect { it.toInteger() }
 def keystore = System.getenv("KEYSTORE_PATH")
 

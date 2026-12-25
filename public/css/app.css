@@ -256,14 +256,7 @@ details summary { cursor: pointer; font-weight: 600; }
 }
 .title-row { display: flex; align-items: flex-start; gap: 8px; }
 .title-row .recipe-title { flex: 1; }
-.note-btn {
-  flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-top: 2px;
-  border-radius: 12px; border: 1px solid var(--border); background: var(--accent-soft); color: var(--accent);
-}
-.cook .note-btn { width: 1.9em; height: 1.9em; }
-.cook .note-btn svg { width: 1.1em; height: 1.1em; }
 .reset-ing { margin-top: 10px; font-size: 15px; }
-.notes-modal p { white-space: normal; line-height: 1.6; max-height: 60vh; overflow: auto; }
 
 /* ---------- 1.1.0 ---------- */
 .nav-btns { display: flex; gap: 2px; }
@@ -360,3 +353,24 @@ details summary { cursor: pointer; font-weight: 600; }
 .filter-list .how { margin: 0; padding: 0 14px 10px; color: var(--muted); font-size: .85rem; }
 .filter-list .parent span:first-of-type { font-weight: 700; }
 .filter-list .child label { padding-inline-start: 40px; }
+
+/* ---------- 1.7.0 ---------- */
+.dot { display: inline-block; flex: none; width: .72em; height: .72em; border-radius: 50%; margin-inline-end: 10px; background: #a39a93; }
+.dot.good { background: #2fa35c; }
+.dot.fix { background: #f08c1a; }
+.title-row { align-items: baseline; gap: 0; }
+.title-row .dot { width: .95rem; height: .95rem; }
+.cook .title-row .dot { width: .8em; height: .8em; }
+.status { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 8px; color: var(--muted); font-size: .95rem; }
+.next-time { margin: 10px 0; padding: 10px 14px; border-radius: 10px; border-inline-start: 5px solid #f08c1a; background: color-mix(in srgb, #f08c1a 16%, var(--surface)); }
+.next-time p { margin: 2px 0 0; white-space: pre-line; }
+.links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0; }
+.link-line { display: flex; gap: 4px; align-items: center; margin-bottom: 6px; }
+.link-line .field { flex: 1; min-width: 0; padding: 8px 10px; }
+.link-line .field:first-child { flex: 0 0 34%; }
+.filter-btns { display: flex; gap: 8px; }
+.filter-btns [hidden] { display: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .92rem; }
+.legend .dot { margin-inline-end: 6px; }
+.names button { display: block; width: 100%; padding: 13px 16px; border: 0; background: none; text-align: start; }
+.names button:active { background: var(--accent-soft); }

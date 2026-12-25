@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit;
 
 /** The daily backup to the user's own Google Drive. Runs in the background, a few checks a day. */
 public class BackupWorker extends Worker {
-    private static final String[] FIELDS = {"title", "source", "link", "yield", "notes", "categories", "sections",
+    private static final String[] FIELDS = {"title", "source", "link", "links", "yield", "notes", "good", "categories", "sections",
             "timeNet", "timeTotal", "difficulty", "effort", "serve", "tools", "shareId", "baseHash"};
 
     public BackupWorker(@NonNull Context context, @NonNull WorkerParameters params) {

@@ -9,9 +9,9 @@ import {
   shareRecipe, shareAll, acceptItem, declineItem, appUsers, isAppUser, isChangedLocally, contentOf,
   deviceCopy, setDeviceCopy, TRASH_DAYS, watchTrash, restoreFromTrash, deleteForever,
   backupDue, backupNow, driveBackups, openBackup, restoreRecipes,
-  groupOf, categoriesIn, knownTools, saveProduct
+  groupOf, categoriesIn, knownTools, saveProduct, setGood
 } from './store.js';
-import { esc, ingredientHtml, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, recipesToText, DETAILS, detailLines, splitTools } from './text.js';
+import { esc, ingredientHtml, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, linksOf, linkLine, recipesToText, DETAILS, detailLines, splitTools } from './text.js';
 import { parseQuery, partMatches, splitNames, DEFAULT_PRODUCTS } from './products.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -229,7 +229,8 @@ function recipeAsText(r) {
     if (tools && si === lastIng) lines.push('', tools);
     if ((s.steps || []).length) { lines.push(''); if (!s.title || s.ingredients?.length) lines.push('אופן ההכנה:'); s.steps.forEach((x, i) => lines.push(`${i + 1}. ${x}`)); }
   });
-  if (r.link) { lines.push(''); lines.push(`מקור: ${r.link}`); }
+  const links = linksOf(r);
+  if (links.length) lines.push('', ...links.map((l, i) => linkLine(l.name || i ? l : { ...l, name: 'מקור' })));
   lines.push('', '', `נשלח מ־Matkon: ${APP_URL}`);
   return lines.join('\n');
 }
@@ -293,9 +294,9 @@ async function openShare(r) {
 
 function changesHtml(oldC, newC) {
   const rows = [];
-  const lines = c => [...detailLines(c), ...((c.tools || []).length ? [`צריך עוד: ${c.tools.join(', ')}`] : []), ...(c.sections || []).flatMap(s => [...(s.title ? [`[${s.title}]`] : []), ...s.ingredients, ...s.steps])];
+  const lines = c => [...linksOf(c).map(linkLine), ...detailLines(c), ...((c.tools || []).length ? [`צריך עוד: ${c.tools.join(', ')}`] : []), ...(c.sections || []).flatMap(s => [...(s.title ? [`[${s.title}]`] : []), ...s.ingredients, ...s.steps])];
   if ((oldC.title || '') !== (newC.title || '')) rows.push(`<li class="del">${esc(oldC.title)}</li><li class="add">${esc(newC.title)}</li>`);
-  ['source', 'yield', 'link'].forEach(k => { if ((oldC[k] || '') !== (newC[k] || '')) rows.push(`${oldC[k] ? `<li class="del">${esc(oldC[k])}</li>` : ''}${newC[k] ? `<li class="add">${esc(newC[k])}</li>` : ''}`); });
+  ['source', 'yield'].forEach(k => { if ((oldC[k] || '') !== (newC[k] || '')) rows.push(`${oldC[k] ? `<li class="del">${esc(oldC[k])}</li>` : ''}${newC[k] ? `<li class="add">${esc(newC[k])}</li>` : ''}`); });
   const a = lines(oldC), b = lines(newC);
   const setA = new Set(a), setB = new Set(b);
   a.filter(x => !setB.has(x)).forEach(x => rows.push(`<li class="del">${esc(x)}</li>`));
@@ -475,8 +476,8 @@ window.addEventListener('hashchange', async () => {
         { label: 'המשך עריכה', value: null }
       ]
     });
-    if (choice === 'save') { if (await view.save()) { view = null; go(next); } return; }
-    if (choice === 'discard') { view.discard && view.discard(); view = null; go(next); }
+    if (choice === 'save') { if (await view.save()) { view = null; go(next); } else freshHome = false; return; }
+    if (choice === 'discard') { view.discard && view.discard(); view = null; go(next); } else freshHome = false;
     return;
   }
   route();
@@ -511,6 +512,7 @@ function route() {
   if (a === 'users' && isAdmin()) return renderUsers();
   if (a === 'settings') return renderSettings();
   if (a === 'inbox') return renderInbox();
+  if (a === 'mark') return renderMark();
   if (a === 'trash') return renderTrash();
   if (a === 'backup') return renderBackup();
   if (a === 'help') return renderHelp();
@@ -523,7 +525,7 @@ function shell({ title = 'Matkon', back = null, actions = '', body = '', fab = f
     <header class="top">
       ${back ? `<div class="nav-btns">
         <button class="icon-btn" data-go="${esc(back)}" aria-label="חזרה">${ICON.back}</button>
-        <button class="icon-btn" data-go="#/" aria-label="מסך הפתיחה">${ICON.home}</button>
+        <button class="icon-btn" data-go="#/" data-home aria-label="מסך הפתיחה">${ICON.home}</button>
         ${location.hash.startsWith('#/settings') ? '' : `<button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`}
         ${location.hash.startsWith('#/help') ? '' : `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button>`}
       </div>` : '<span class="logo">Matkon</span>'}
@@ -534,23 +536,9 @@ function shell({ title = 'Matkon', back = null, actions = '', body = '', fab = f
     ${fab ? `<button class="fab" data-go="#/add" aria-label="הוספת מתכון">${ICON.plus}</button>` : ''}`;
 }
 
-function showNotes() {
-  const id = (location.hash.split('/')[2] || '');
-  const r = state.recipes.get(id);
-  if (!r) return;
-  const wrap = document.createElement('div');
-  wrap.className = 'modal-wrap';
-  wrap.innerHTML = `<div class="modal notes-modal" role="dialog" aria-modal="true">
-    <h2>הערות</h2><p>${esc(r.notes).replace(/\n/g, '<br>')}</p>
-    <div class="modal-actions"><button class="btn primary">סגירה</button></div></div>`;
-  document.body.appendChild(wrap);
-  wrap.addEventListener('click', e => { if (e.target === wrap || e.target.closest('button')) wrap.remove(); });
-}
-
 appEl.addEventListener('click', e => {
-  if (e.target.closest('[data-notes]')) { showNotes(); return; }
   const g = e.target.closest('[data-go]');
-  if (g) { e.preventDefault(); go(g.dataset.go); }
+  if (g) { e.preventDefault(); freshHome = g.hasAttribute('data-home'); go(g.dataset.go); }
 });
 
 const ICON = {
@@ -562,7 +550,6 @@ const ICON = {
   share: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="18" cy="5.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="18.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.2 10.8l7.6-4M8.2 13.2l7.6 4" stroke="currentColor" stroke-width="2"/></svg>',
   timer: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="13.5" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9.5v4l2.5 2M9.5 2.8h5M12 2.8V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   inbox: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M3.5 13.5l2.6-7.2A1.5 1.5 0 017.5 5.3h9a1.5 1.5 0 011.4 1l2.6 7.2V19a1 1 0 01-1 1h-15a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
-  note: '<svg viewBox="0 0 24 24" width="26" height="26"><path d="M5 3.5h10.5L20 8v12.5H5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M15 3.5V8.5h5M8.5 12.5h7M8.5 16h5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
   search: '<svg viewBox="0 0 24 24" width="20" height="20"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   mic: '<svg viewBox="0 0 24 24" width="28" height="28"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   swap: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M7 7h11l-3-3M17 17H6l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -619,10 +606,23 @@ function saveHome() {
   sessionStorage.setItem('sel', JSON.stringify(home.sel));
 }
 
-// The filter rows: the category groups, and how the dish is served.
+// Green, orange or grey: what is known about the recipe. A note for next time comes first.
+const STATUS = { good: 'מוכר ומוצלח', fix: 'מצריך שיפור', none: 'עוד לא הוגדר' };
+const statusOf = r => ((r.notes || '').trim() ? 'fix' : r.good ? 'good' : 'none');
+const dot = r => `<span class="dot ${statusOf(r)}" role="img" aria-label="${STATUS[statusOf(r)]}" title="${STATUS[statusOf(r)]}"></span>`;
+
+// Marks as known and good, or takes the mark off. With a note for next time, asks first.
+async function toggleGood(r) {
+  const was = statusOf(r);
+  if (was === 'fix' && !await confirmBox('השיפור הצליח?', `המתכון יסומן "${STATUS.good}", וההערה לפעם הבאה תימחק: "${r.notes.trim()}"`, 'מחיקת ההערה וסימון')) return;
+  try { await setGood(r.id, was !== 'good', was === 'fix'); } catch (e) { console.error(e); toast('השמירה לא הצליחה. בדקו את החיבור ונסו שוב.'); }
+}
+
+// The filter rows: the category groups, what was tried, and how the dish is served.
 const SERVE = DETAILS.find(d => d.key === 'serve');
 function filterGroups() {
   const groups = GROUPS.map(g => ({ ...g, items: categoriesIn(g).filter(c => !NOT_IN_FILTER.includes(c)), of: filterCats }));
+  groups.push({ id: 'status', label: 'מה כבר ניסיתי', any: true, items: Object.values(STATUS), of: r => [STATUS[statusOf(r)]] });
   groups.push({ id: 'serve', label: 'הגשה', any: true, items: SERVE.options, of: r => (r.serve ? [r.serve] : []) });
   return groups;
 }
@@ -646,8 +646,12 @@ const fits = (r, g) => {
   return !want.length || (g.any ? want.some(x => has.includes(x)) : want.every(x => has.includes(x)));
 };
 
+// The home icon opens the screen as it is when the app starts. The back arrow keeps the search.
+let freshHome = false;
+
 function renderHome() {
   home.open = false;
+  if (freshHome) { Object.assign(home, { q: '', partial: false, sel: {}, list: '' }); saveHome(); freshHome = false; }
   shell({
     actions: `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button><button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`,
     fab: true,
@@ -661,7 +665,7 @@ function renderHome() {
       </div>
       <div class="search-opts">
         <label class="check-line"><input type="checkbox" id="partial" ${home.partial ? 'checked' : ''}> מצא גם חלק ממילה</label>
-        <button class="btn small" id="toggle-filter"></button>
+        <span class="filter-btns"><button class="btn small" id="clear-all" hidden>ניקוי הכול</button><button class="btn small" id="toggle-filter"></button></span>
       </div>
       <div id="cats"></div>
       <div id="recent"></div>
@@ -681,8 +685,8 @@ function renderHome() {
     saveHome();
     drawHomeList();
   };
+  $('#clear-all').onclick = () => { home.sel = {}; saveHome(); drawHomeList(); };
   $('#list').addEventListener('click', e => {
-    if (e.target.closest('[data-clear-all]')) { home.sel = {}; saveHome(); drawHomeList(); }
     const u = e.target.closest('[data-unsel]');
     if (u) toggle(u.dataset.group, u.dataset.unsel);
   });
@@ -759,6 +763,7 @@ function drawHomeList() {
   const toggleBtn = $('#toggle-filter');
   toggleBtn.textContent = active.length ? `סינון (${active.length})` : 'סינון';
   toggleBtn.setAttribute('aria-expanded', home.open);
+  $('#clear-all').hidden = !active.length;
   const fitting = full.filter(r => groups.every(g => fits(r, g))).length;
   const catsEl = $('#cats'), focused = document.activeElement?.dataset?.cat, top = $('ul', catsEl)?.scrollTop || 0;
   $('#recent').hidden = $('#list').hidden = home.open;
@@ -805,7 +810,7 @@ function drawHomeList() {
   const inFilter = r => groups.every(g => fits(r, g));
   const found = full.filter(inFilter);
   const filterBar = active.length
-    ? `<div class="filter-bar"><span>מסונן לפי:</span>${active.map(({ g, name, values }) => `<button class="chip on" data-group="${g.id}" data-unsel="${esc(values.join(','))}" aria-label="ביטול ${esc(name)}">${esc(name)} ✕</button>`).join('')}<button class="btn small" data-clear-all>ניקוי הכול</button></div>` : '';
+    ? `<div class="filter-bar"><span>מסונן לפי:</span>${active.map(({ g, name, values }) => `<button class="chip on" data-group="${g.id}" data-unsel="${esc(values.join(','))}" aria-label="ביטול ${esc(name)}">${esc(name)} ✕</button>`).join('')}</div>` : '';
   const list = rows => `<ul class="names">${rows}</ul>`;
   const nothing = '<p class="empty muted">לא נמצאו מתכונים.</p>';
   if (query.list) {
@@ -835,7 +840,43 @@ function titleCounts() {
 }
 function nameItem(r, note = '') {
   const dup = titleCounts()[normalize(r.title)] > 1;
-  return `<li><a href="#/r/${esc(r.id)}">${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a></li>`;
+  return `<li><a href="#/r/${esc(r.id)}">${dot(r)}${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a></li>`;
+}
+
+// ---------- marking many recipes in a row ----------
+
+function renderMark() {
+  shell({
+    back: '#/settings',
+    title: 'סימון מתכונים',
+    body: `<p class="hint">לחיצה על מתכון מסמנת אותו "${STATUS.good}". לחיצה נוספת מבטלת.</p>
+      <p class="legend" id="mark-count"></p>
+      <ul class="names" id="mark-list"></ul>`
+  });
+  const list = $('#mark-list');
+  const count = () => {
+    const all = [...state.recipes.values()];
+    $('#mark-count').innerHTML = Object.entries(STATUS).map(([k, name]) => `<span><span class="dot ${k}"></span>${name}: <bdi>${all.filter(r => statusOf(r) === k).length}</bdi></span>`).join('');
+  };
+  const row = r => `${dot(r)}${esc(r.title)}${r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}`;
+  const draw = () => {
+    list.innerHTML = state.ready ? sortedRecipes().map(r => `<li><button data-mark="${esc(r.id)}" aria-pressed="${statusOf(r) === 'good'}">${row(r)}</button></li>`).join('') : '<li class="muted">טוען…</li>';
+    count();
+  };
+  draw();
+  // The rows stay where they are; only what changed is drawn again.
+  const off = onChange(what => {
+    if (what !== 'recipes') return;
+    const rows = $$('[data-mark]', list);
+    if (rows.length !== state.recipes.size || rows.some(b => !state.recipes.has(b.dataset.mark))) { draw(); return; }
+    rows.forEach(b => { const r = state.recipes.get(b.dataset.mark); b.innerHTML = row(r); b.setAttribute('aria-pressed', statusOf(r) === 'good'); });
+    count();
+  });
+  window.addEventListener('hashchange', off, { once: true });
+  list.addEventListener('click', e => {
+    const b = e.target.closest('[data-mark]');
+    if (b) toggleGood(state.recipes.get(b.dataset.mark));
+  });
 }
 
 // ---------- recipe: browsing ----------
@@ -844,8 +885,8 @@ function recipeBody(r, cook = false) {
   const meta = [];
   if (r.source) meta.push(`<p class="src-line">${esc(r.source)}</p>`);
   if (r.yield) meta.push(`<p class="yield">כמות: ${esc(r.yield)}</p>`);
-  const link = safeLink(r.link);
-  if (link) meta.push(`<p><a class="ext" href="${esc(link)}" target="_blank" rel="noopener">קישור למתכון המקורי</a></p>`);
+  const links = linksOf(r);
+  if (links.length) meta.push(`<p class="links">${links.map((l, i) => `<a class="ext" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name || (i ? new URL(l.url).hostname : 'קישור למתכון המקורי'))}</a>`).join('')}</p>`);
   const cats = (r.categories || []).length && !cook
     ? `<div class="chips">${r.categories.map(c => `<span class="chip static">${esc(c)}</span>`).join('')}</div>` : '';
   const facts = cook ? [] : DETAILS.filter(d => r[d.key]);
@@ -863,11 +904,12 @@ function recipeBody(r, cook = false) {
       ${steps ? `${!s.title && ing ? '<h4>אופן ההכנה</h4>' : ''}<ol class="steps" data-list="s${si}">${steps}</ol>` : ''}
     </section>`;
   }).join('');
-  const noteBtn = r.notes && r.notes.trim()
-    ? `<button class="note-btn" data-notes aria-label="הערות למתכון" title="הערות">${ICON.note}</button>` : '';
+  // A recipe that is only offered to me has no id yet, and nothing to mark.
+  const status = r.id && !cook ? `<p class="status"><span>${STATUS[statusOf(r)]}</span><button class="btn small" data-good>${statusOf(r) === 'good' ? 'ביטול הסימון' : 'סימון כמוכר ומוצלח'}</button></p>` : '';
+  const next = (r.notes || '').trim() ? `<div class="next-time"><b>הערות לפעם הבאה</b><p>${esc(r.notes.trim())}</p></div>` : '';
   const reset = cook && (r.sections || []).some(s => (s.ingredients || []).length)
     ? '<button class="btn small reset-ing" data-reset-ing>החזרת כל הרכיבים</button>' : '';
-  return `<div class="title-row"><h1 class="recipe-title">${esc(r.title)}</h1>${noteBtn}</div>${meta.join('')}${cats}${reset}${lastIng < 0 ? tools : ''}${secs}`;
+  return `<div class="title-row">${r.id ? dot(r) : ''}<h1 class="recipe-title">${esc(r.title)}</h1></div>${status}${next}${meta.join('')}${cats}${reset}${lastIng < 0 ? tools : ''}${secs}`;
 }
 
 function renderRecipe(id) {
@@ -885,6 +927,7 @@ function renderRecipe(id) {
       </div>`
   });
   $('#share').onclick = () => openShare(r);
+  $('[data-good]').onclick = () => toggleGood(r);
 }
 
 function waitFor(id, again) {
@@ -989,6 +1032,8 @@ function renderEdit(id) {
     r = { title: '', source: '', link: '', yield: '', notes: '', categories: [], tools: [], sections: [blankSection()] };
   }
   r.tools = r.tools || [];
+  r.links = linksOf(r);
+  if (!r.links.length) r.links.push({ name: '', url: '' });
   DETAILS.forEach(d => { r[d.key] = r[d.key] || ''; });
   r.categories = r.categories || [];
   r.flags = r.flags || { ingredients: [], steps: [] };
@@ -1011,10 +1056,14 @@ function renderEdit(id) {
       ${r.flags.ingredients.length || r.flags.steps.length ? '<p class="hint flag-hint">שורות מסומנות בצהוב: כדאי לבדוק אם הן במקום הנכון. הכפתור ⇄ מעביר שורה בין רכיבים לאופן הכנה.</p>' : ''}
       <label class="lbl">שם המתכון<input class="field" name="title" value="${esc(r.title)}" required></label>
       <label class="lbl">תיאור או מקור<input class="field" name="source" value="${esc(r.source)}"></label>
-      <div class="row2">
-        <label class="lbl">כמות<input class="field" name="yield" value="${esc(r.yield)}" placeholder="למשל: 2 עוגות"></label>
-        <label class="lbl">קישור למקור<input class="field" name="link" value="${esc(r.link)}" dir="ltr" inputmode="url"></label>
-      </div>
+      <label class="lbl">כמות<input class="field" name="yield" value="${esc(r.yield)}" placeholder="למשל: 2 עוגות"></label>
+      <div class="lbl">קישורים</div>
+      ${r.links.map((l, i) => `<div class="link-line">
+        <input class="field" data-link-name="${i}" value="${esc(l.name)}" placeholder="שם, למשל: סרטון" aria-label="שם הקישור">
+        <input class="field" data-link-url="${i}" value="${esc(l.url)}" dir="ltr" inputmode="url" placeholder="https://" aria-label="כתובת הקישור">
+        <button type="button" class="mini" data-link-off="${i}" title="מחיקת הקישור">${ICON.x}</button>
+      </div>`).join('')}
+      <button type="button" class="btn ghost small" id="add-link">+ קישור</button>
       <div class="row2">${DETAILS.filter(d => !d.options).map(d => `<label class="lbl">${d.field}<input class="field" name="${d.key}" value="${esc(r[d.key])}" placeholder="${d.hint}"></label>`).join('')}</div>
       <div class="row3">${DETAILS.filter(d => d.options).map(d => `<label class="lbl">${d.field}${d.about ? `<span class="about">${d.about}</span>` : '<span class="about">באיזו טמפרטורה אוכלים</span>'}
         <select class="field" name="${d.key}"><option value="">לא נבחר</option>${d.options.map(o => `<option ${r[d.key] === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`).join('')}</div>
@@ -1027,7 +1076,7 @@ function renderEdit(id) {
       <button type="button" class="btn ghost" id="add-sec">+ חלק נוסף (למשל: מילוי, ציפוי)</button>
       <div class="lbl">צריך עוד (כלים וציוד)</div>
       <div id="tools"></div>
-      <label class="lbl">הערות<textarea class="field" name="notes" rows="3">${esc(r.notes)}</textarea></label>
+      <label class="lbl">הערות לפעם הבאה<span class="about">מה לשנות, למשל: יותר מדי מתוק. המתכון יסומן בעיגול כתום. הערות אחרות כותבים בסוף אופן ההכנה.</span><textarea class="field" name="notes" rows="3">${esc(r.notes)}</textarea></label>
       <div class="bottom-bar">
         <button type="submit" class="btn primary big">${drafts.length > 1 && !id ? 'שמירה והבא' : 'שמירה'}</button>
         <button type="button" class="btn big" id="cancel">ביטול</button>
@@ -1085,7 +1134,8 @@ function renderEdit(id) {
   // Keeps r in step with what is typed.
   function collect() {
     const f = new FormData(form);
-    ['title', 'source', 'yield', 'link', 'notes', ...DETAILS.map(d => d.key)].forEach(k => { r[k] = (f.get(k) || '').toString(); });
+    ['title', 'source', 'yield', 'notes', ...DETAILS.map(d => d.key)].forEach(k => { r[k] = (f.get(k) || '').toString(); });
+    r.links.forEach((l, i) => { l.name = $(`[data-link-name="${i}"]`, form).value; l.url = $(`[data-link-url="${i}"]`, form).value; });
     $$('[data-sec-title]', form).forEach(inp => { r.sections[+inp.dataset.secTitle].title = inp.value; });
     $$('.line', form).forEach(l => {
       r.sections[+l.dataset.sec][l.dataset.kind][+l.dataset.i] = $('textarea', l).value;
@@ -1156,6 +1206,15 @@ function renderEdit(id) {
       draw();
       return;
     }
+    const linkOff = e.target.closest('[data-link-off]');
+    if (linkOff || e.target.closest('#add-link')) {
+      collect();
+      if (linkOff) r.links.splice(+linkOff.dataset.linkOff, 1);
+      if (!linkOff || !r.links.length) r.links.push({ name: '', url: '' });
+      dirty = true;
+      draw();
+      return;
+    }
     if (e.target.closest('#add-sec')) { collect(); clearFlags(); r.sections.push(blankSection()); dirty = true; draw(); return; }
     if (e.target.closest('#cancel')) { go(backTo); return; }
     if (e.target.closest('#skip')) { dirty = false; nextDraft(); return; }
@@ -1175,7 +1234,9 @@ function renderEdit(id) {
     addTools(toolText);   // typed, but "הוספה" was not pressed
     collect();
     if (!r.title.trim()) { toast('צריך לתת למתכון שם'); $('[name=title]', form).focus(); return false; }
-    if (safeLink(r.link) === null) { toast('הקישור לא תקין. הוא צריך להתחיל ב־https://', 3500); $('[name=link]', form).focus(); return false; }
+    const bad = r.links.findIndex(l => safeLink(l.url) === null || (l.name.trim() && !l.url.trim()));
+    if (bad >= 0) { toast('הקישור לא תקין. הוא צריך להתחיל ב־https://', 3500); $(`[data-link-url="${bad}"]`, form).focus(); return false; }
+    r.link = '';   // it follows from the list of links
     if (!id) {
       const k = normalize(r.title);
       const same = [...state.recipes.values()].some(x => normalize(x.title) === k);
@@ -1547,7 +1608,12 @@ const HELP = [
     <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא יורד לסוף הרשימה. לחיצה נוספת מבטלת את הסימון. "החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
     <li><b>עריכה</b> מאפשרת לשנות כל חלק במתכון. השינויים נשמרים רק בלחיצה על "שמירה".</li>
     <li>בעריכה אפשר למלא גם זמני הכנה, רמת קושי (כמה קל להצליח), רמת מאמץ (כמה צריך להשקיע), איך מגישים, ו"צריך עוד" (כלים וציוד). כל אלה לא חובה, ומה שריק לא מוצג.</li>
-    <li>אייקון הפתק ליד שם המתכון פותח את ההערות שלכם, למשל "בפעם הבאה פחות סוכר". מוסיפים הערות במסך העריכה.</li></ul>`],
+    <li>אפשר לשמור כמה קישורים, כל אחד עם שם, למשל "מתכון" ו"סרטון".</li></ul>`],
+  ['מתכונים מוכרים והערות לפעם הבאה', `<p>העיגול ליד שם המתכון מראה מה כבר ידוע עליו:</p><ul>
+    <li><span class="dot good"></span><b>ירוק:</b> מוכר ומוצלח. מסמנים בכפתור שבראש המתכון.</li>
+    <li><span class="dot fix"></span><b>כתום:</b> מצריך שיפור. מופיע לבד כשכותבים "הערות לפעם הבאה" במסך העריכה, למשל "יותר מדי מתוק". ההערה מוצגת בראש המתכון, גם במצב הכנה.</li>
+    <li><span class="dot none"></span><b>אפור:</b> עוד לא הוגדר.</li></ul>
+    <p>כשהשיפור הצליח, מסמנים "מוכר ומוצלח" וההערה נמחקת. כדי לסמן הרבה מתכונים ברצף: הגדרות ← סימון מתכונים מוכרים ומוצלחים. אפשר גם לסנן לפי העיגולים, ברשימה "מה כבר ניסיתי". הסימון אישי ולא עובר בשיתוף.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
     <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
   ['הוספת מתכון', `<p>לוחצים על ה־<b>+</b> במסך הפתיחה ובוחרים:</p><ul>
@@ -1567,7 +1633,7 @@ const HELP = [
     <li><b>ייצוא לקובץ:</b> באותו מסך, כל המתכונים בקובץ טקסט אחד שאפשר לקרוא, להדפיס ולשלוח.</li></ul>`],
   ['עותק במכשיר', `<p>אפשר לבחור בהגדרות, בכל מכשיר בנפרד, אם לשמור בו עותק של המתכונים. עם עותק הם נפתחים גם בלי אינטרנט, אבל מי שמשתמש במכשיר עלול להצליח לראות אותם, גם אחרי יציאה מהחשבון. במחשב משותף מומלץ לא לשמור. בכל מקרה המתכונים שמורים בחשבון שלך.</p>`],
   ['הגדרות', `<p>בגלגל השיניים: השם שלכם, מצב תצוגה (בהיר, כהה או לפי המכשיר), הצבע המרכזי, שיתוף כל המתכונים, גיבוי, סל המחזור, עותק במכשיר וניהול קטגוריות. מנהלים יכולים גם להוסיף משתמשים ולשלוח להם הזמנה במייל.</p>`],
-  ['ניווט', `<p>החץ בראש המסך חוזר צעד אחד אחורה, ואייקון הבית חוזר ישר למסך הפתיחה. סימן השאלה פותח את העזרה הזו.</p>`]
+  ['ניווט', `<p>החץ בראש המסך חוזר צעד אחד אחורה, ושומר על החיפוש והסינון. אייקון הבית חוזר למסך הפתיחה נקי, בלי חיפוש ובלי סינון. סימן השאלה פותח את העזרה הזו.</p>`]
 ];
 
 function renderHelp() {
@@ -1612,6 +1678,7 @@ function renderSettings() {
         <label class="check-line"><input type="checkbox" id="vibrate" ${phone.vibrate ? 'checked' : ''}> רטט</label>
       </div>` : ''}
       <ul class="menu">
+        <li><a href="#/mark">סימון מתכונים מוכרים ומוצלחים</a></li>
         <li><a href="#/categories">ניהול קטגוריות</a></li>
         <li><a href="#/products">מילון מוצרים</a></li>
         <li><a href="#/backup">גיבוי, שחזור וייצוא</a></li>
