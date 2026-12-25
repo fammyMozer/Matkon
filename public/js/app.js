@@ -1158,14 +1158,14 @@ function renderCook(id) {
     keepMarks();
   });
   function arrange(list) {
-    // Not done in the original order. The done lines are hidden, unless the count was touched.
+    // The done lines are hidden. A touch on the count shows them right under the title, where it is seen,
+    // and not after all the lines that are left. Each part stays in the original order.
     const items = $$('li[data-k]', list).sort((a, b) => order(a) - order(b));
     const done = items.filter(x => x.classList.contains('done'));
     const gone = done.filter(x => !x.classList.contains('leaving'));
     if (!done.length) list.classList.remove('show-done');
     const shown = list.classList.contains('show-done');
     $$('.done-sep', list).forEach(x => x.remove());
-    items.filter(x => !gone.includes(x)).forEach(x => list.appendChild(x));
     if (gone.length && shown) {
       const sep = document.createElement('li');
       sep.className = 'done-sep';
@@ -1173,6 +1173,7 @@ function renderCook(id) {
       list.appendChild(sep);
     }
     gone.forEach(x => list.appendChild(x));
+    items.filter(x => !gone.includes(x)).forEach(x => list.appendChild(x));
     const count = $(`[data-done-of="${list.dataset.list}"]`, art);
     count.hidden = !done.length;
     count.setAttribute('aria-expanded', shown);
