@@ -104,8 +104,9 @@ async function doInstall() {
   route();
 }
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+const appOutdated = () => isApp && !!phone.version && newer(ANDROID_VERSION, phone.version);
 function installBar() {
-  if (isApp) return phone.version && newer(ANDROID_VERSION, phone.version)
+  if (isApp) return appOutdated()
     ? `<div class="install-bar"><span>יש גרסה חדשה של אפליקציית Matkon</span><span><a class="btn primary small" href="${APK_URL}" target="_blank">עדכון</a></span></div>` : '';
   if (localStorage.getItem('hideInstall') === '1') return '';
   if (isAndroidBrowser) return `<div class="install-bar"><span>יש אפליקציה של Matkon לטלפון, עם גיבוי יומי אוטומטי</span><span><a class="btn primary small" href="${INSTALL_URL}">התקנה</a> <button class="btn small" data-hide-install>לא עכשיו</button></span></div>`;
@@ -1593,7 +1594,7 @@ function renderUsers() {
 // ---------- help ----------
 
 const HELP = [
-  ['התקנה בטלפון ובמחשב', `<p><b>טלפון אנדרואיד:</b> פותחים את <a class="ext" href="${INSTALL_URL}">דף ההתקנה</a>, מורידים את האפליקציה ומתקינים. כשיוצאת גרסה חדשה מופיע פס במסך הפתיחה עם כפתור "עדכון".</p><p><b>מחשב:</b> נכנסים בדפדפן ל־<bdi dir="ltr">${APP_URL.replace('https://', '')}</bdi> עם אותו חשבון Google. אותם מתכונים מופיעים בשני המקומות.</p>`],
+  ['התקנה בטלפון ובמחשב', `<p><b>טלפון אנדרואיד:</b> פותחים את <a class="ext" href="${INSTALL_URL}">דף ההתקנה</a>, מורידים את האפליקציה ומתקינים. כשיוצאת גרסה חדשה מופיע כפתור "עדכון" במסך הפתיחה ובהגדרות.</p><p><b>מחשב:</b> נכנסים בדפדפן ל־<bdi dir="ltr">${APP_URL.replace('https://', '')}</bdi> עם אותו חשבון Google. אותם מתכונים מופיעים בשני המקומות.</p>`],
   ['חיפוש מתכון', `<p>מקלידים בתיבת החיפוש שם של מתכון ("עוגת שוקולד") או רכיב ("יוגורט"). החיפוש מוצא מילים שלמות, גם עם ו, ה, ב, ל, מ, ש או כ בתחילתן. כדי למצוא גם חלקי מילים, מסמנים "מצא גם חלק ממילה".</p>
     <p><b>לפי כמה רכיבים:</b> כותבים אותם עם פסיקים, למשל "תפוחי אדמה, קישוא וגזר". קודם מופיעים המתכונים שיש בהם הכול, ואחריהם מתכונים שיש בהם חלק, עם ציון מה חסר.</p>`],
   ['מילון מוצרים', `<p>בזכות המילון, "תפו״א" ו"תפוחי אדמה" נמצאים כאותו מוצר, ו"בצל" לא מוצא "אבקת מרק בצל". מוסיפים ומשנים שמות בהגדרות ← מילון מוצרים. המתכונים עצמם לא משתנים.</p>`],
@@ -1694,6 +1695,10 @@ function renderSettings() {
         <p class="muted small">${COPY_TEXT}</p>
       </div>
       ${isAndroidBrowser ? `<div class="card"><h3>אפליקציה לטלפון</h3><p>עם גיבוי יומי אוטומטי וטיימר שמצלצל גם כשהיא סגורה.</p><a class="btn primary" href="${INSTALL_URL}">לדף ההתקנה</a></div>` : installEvent ? '<div class="card"><h3>התקנה</h3><p>התקנת Matkon כאפליקציה במחשב.</p><button class="btn primary" data-install>התקנה</button></div>' : ''}
+      ${isApp && phone.version ? `<div class="card">
+        <h3>גרסת האפליקציה</h3>
+        ${appOutdated() ? `<p>יש גרסה חדשה: <bdi>${ANDROID_VERSION}</bdi>. בטלפון מותקנת <bdi>${esc(phone.version)}</bdi>.</p><a class="btn primary" href="${APK_URL}" target="_blank">עדכון</a>` : `<p>האפליקציה מעודכנת (<bdi>${esc(phone.version)}</bdi>).</p>`}
+      </div>` : ''}
       <div class="card">
         <p>מחובר/ת בתור <bdi dir="ltr">${esc(state.email)}</bdi></p>
         <button class="btn" id="logout">יציאה מהחשבון</button>
