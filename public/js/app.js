@@ -410,16 +410,29 @@ function tick() {
   drawTimers();
   if (!timers.length) { clearInterval(tickHandle); tickHandle = null; }
 }
+// One small tag with the timer that ends first; a touch opens them all. A timer that ended is always in full.
+let timersOpen = false, timersDrawn = '';
 function drawTimers() {
-  timersEl.innerHTML = timers.map(t => `
+  const live = timers.filter(t => !t.done).sort((a, b) => a.paused - b.paused || a.left - b.left);
+  if (!live.length) timersOpen = false;
+  const full = timers.filter(t => t.done || timersOpen);
+  const key = JSON.stringify([timersOpen, full.map(t => [t.id, t.done, t.paused]), live.length]);
+  // Drawn again only when something other than the time changed, so a touch is never lost.
+  if (key !== timersDrawn) {
+    timersDrawn = key;
+    timersEl.innerHTML = full.map(t => `
     <div class="timer ${t.done ? 'done' : ''}" data-t="${t.id}">
-      <span class="t-time" dir="ltr">${t.done ? '0:00' : fmt(t.left)}</span>
+      <span class="t-time" dir="ltr"></span>
       <span class="t-label">${esc(t.label || '')}</span>
-      ${t.done ? '' : `<button class="mini" data-pause>${t.paused ? '▶' : '❚❚'}</button>`}
+      ${t.done ? '' : `<button class="mini" data-pause aria-label="${t.paused ? 'המשך' : 'השהיה'}">${t.paused ? '▶' : '❚❚'}</button>`}
       <button class="mini" data-stop aria-label="עצירה">${ICON.x}</button>
-    </div>`).join('');
+    </div>`).join('') + (live.length ? `<button class="timer-tag" data-timers aria-expanded="${timersOpen}"><span dir="ltr"></span></button>` : '');
+  }
+  full.forEach(t => { $(`[data-t="${t.id}"] .t-time`, timersEl).textContent = t.done ? '0:00' : fmt(t.left); });
+  if (live.length) $('.timer-tag span', timersEl).textContent = `${live[0].paused ? '❚❚' : '⏱'} ${fmt(live[0].left)}${live.length > 1 ? ` (+${live.length - 1})` : ''} ${timersOpen ? '▾' : '▴'}`;
 }
 timersEl.addEventListener('click', e => {
+  if (e.target.closest('[data-timers]')) { timersOpen = !timersOpen; drawTimers(); return; }
   const el = e.target.closest('[data-t]');
   if (!el) return;
   const i = timers.findIndex(t => String(t.id) === el.dataset.t);
@@ -1003,6 +1016,13 @@ function recipeBody(r, cook = false, peeking = false) {
   const secs = (r.sections || []).map((s, si) => {
     const ing = (s.ingredients || []).map((x, i) => `<li data-k="i${si}-${i}">${cook ? `<span class="tick">${ICON.check}</span>` : ''}<span class="txt">${ingredientHtml(x)}</span></li>`).join('');
     const steps = (s.steps || []).map((x, i) => { stepNo++; return `<li data-k="s${si}-${i}">${cook ? `<span class="tick">${ICON.check}</span>` : ''}<span class="num">${stepNo}</span><span class="txt">${stepHtml(x, cook)}</span></li>`; }).join('');
+    // While cooking, what is done disappears, and a small count next to the title brings it back.
+    const head = (title, tag, list) => `<div class="part-head"><${tag}>${esc(title)}</${tag}><button class="done-count" data-done-of="${list}" aria-expanded="false" hidden></button></div>`;
+    if (cook) return `<section class="part">
+      ${ing ? `${head(s.title || 'רכיבים', s.title ? 'h3' : 'h4', `i${si}`)}<ul class="ing" data-list="i${si}">${ing}</ul>` : ''}
+      ${si === lastIng ? tools : ''}
+      ${steps ? `${s.title && !ing ? head(s.title, 'h3', `s${si}`) : head('אופן ההכנה', 'h4', `s${si}`)}<ol class="steps" data-list="s${si}">${steps}</ol>` : ''}
+    </section>`;
     return `<section class="part">
       ${s.title ? `<h3>${esc(s.title)}</h3>` : ''}
       ${ing ? `<ul class="ing" data-list="i${si}">${ing}</ul>` : ''}
@@ -1013,9 +1033,7 @@ function recipeBody(r, cook = false, peeking = false) {
   // A recipe that is only offered to me has no id yet, and nothing to mark.
   const status = r.id && !cook && !peeking ? `<p class="status"><span>${STATUS[statusOf(r)]}</span><button class="btn small" data-good>${statusOf(r) === 'good' ? 'ביטול הסימון' : 'סימון כמוכר ומוצלח'}</button><button class="btn small" data-to-list>הוספה לרשימה</button></p>` : '';
   const next = (r.notes || '').trim() ? `<div class="next-time"><b>הערות לפעם הבאה</b><p>${esc(r.notes.trim())}</p></div>` : '';
-  const reset = cook && (r.sections || []).some(s => (s.ingredients || []).length)
-    ? '<button class="btn small reset-ing" data-reset-ing>החזרת כל הרכיבים</button>' : '';
-  return `<div class="title-row">${r.id ? dot(r) : ''}<h1 class="recipe-title">${esc(r.title)}</h1></div>${status}${next}${meta.join('')}${cats}${reset}${lastIng < 0 ? tools : ''}${secs}`;
+  return `<div class="title-row">${r.id ? dot(r) : ''}<h1 class="recipe-title">${esc(r.title)}</h1></div>${status}${next}${meta.join('')}${cats}${lastIng < 0 ? tools : ''}${secs}`;
 }
 
 function renderRecipe(id) {
@@ -1111,30 +1129,41 @@ function renderCook(id) {
       return;
     }
     if (e.target.closest('[data-reset-ing]')) {
-      $$('ul.ing', art).forEach(list => { $$('li.done', list).forEach(x => x.classList.remove('done')); arrange(list); });
+      $$('ul.ing', art).forEach(list => { $$('li.done', list).forEach(x => x.classList.remove('done', 'leaving')); arrange(list); });
       keepMarks();
       return;
     }
+    const count = e.target.closest('[data-done-of]');
+    if (count) { const list = $(`[data-list="${count.dataset.doneOf}"]`, art); list.classList.toggle('show-done'); arrange(list); return; }
     const li = e.target.closest('li[data-k]');
     if (!li) return;
-    li.classList.toggle('done');
+    // The mark is seen for a moment before the line goes, so a second touch does not fall on the next line.
+    const on = li.classList.toggle('done');
+    li.classList.toggle('leaving', on);
+    if (on) setTimeout(() => { li.classList.remove('leaving'); arrange(li.parentElement); }, 450);
     arrange(li.parentElement);
     keepMarks();
   });
   function arrange(list) {
-    // Not done in the original order, then a "done" divider, then the done lines.
+    // Not done in the original order. The done lines are hidden, unless the count was touched.
     const items = $$('li[data-k]', list).sort((a, b) => order(a) - order(b));
-    const open = items.filter(x => !x.classList.contains('done'));
     const done = items.filter(x => x.classList.contains('done'));
+    const gone = done.filter(x => !x.classList.contains('leaving'));
+    if (!done.length) list.classList.remove('show-done');
+    const shown = list.classList.contains('show-done');
     $$('.done-sep', list).forEach(x => x.remove());
-    open.forEach(x => list.appendChild(x));
-    if (done.length) {
+    items.filter(x => !gone.includes(x)).forEach(x => list.appendChild(x));
+    if (gone.length && shown) {
       const sep = document.createElement('li');
       sep.className = 'done-sep';
-      sep.textContent = 'בוצע';
+      sep.innerHTML = `בוצע${list.matches('.ing') ? '<button class="btn small" data-reset-ing>החזרת כל הרכיבים</button>' : ''}`;
       list.appendChild(sep);
-      done.forEach(x => list.appendChild(x));
     }
+    gone.forEach(x => list.appendChild(x));
+    const count = $(`[data-done-of="${list.dataset.list}"]`, art);
+    count.hidden = !done.length;
+    count.setAttribute('aria-expanded', shown);
+    count.innerHTML = `בוצעו <bdi>${done.length}</bdi> ${shown ? '▴' : '▾'}`;
   }
   const order = li => +li.dataset.k.split('-')[1];
 
@@ -2077,7 +2106,7 @@ const HELP = [
     <p>"הצגת המתכונים" בתחתית חוזר למסך הראשי. שם מופיע מה שסימנת, ולחיצה על ✕ מבטלת. המספר ליד כל קטגוריה מראה כמה מתכונים ממנה מתאימים לשאר הבחירות. מוסיפים, משנים ומעבירים קטגוריות בין רשימות בהגדרות ← ניהול קטגוריות.</p>`],
   ['דפדוף, הכנה ועריכה', `<ul>
     <li>לחיצה על שם מתכון פותחת אותו לקריאה.</li>
-    <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא יורד לסוף הרשימה. לחיצה נוספת מבטלת את הסימון. "החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
+    <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא נעלם מהרשימה. ליד הכותרת כתוב כמה בוצעו. לחיצה על זה מציגה אותם, ואז לחיצה על שורה מבטלת את הסימון, ו"החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
     <li><b>כמה מתכונים במקביל:</b> אפשר לעבור באמצע הכנה למתכון אחר, לרשימה או לכל מסך. הסימונים והמקום בדף נשמרים לכל מתכון בנפרד, במכשיר הזה, עד שלוחצים "סיום הכנה". הכפתור "המשך הכנה" מחזיר בדיוק לאותו מקום.</li>
     <li><b>עריכה</b> מאפשרת לשנות כל חלק במתכון. השינויים נשמרים רק בלחיצה על "שמירה".</li>
     <li>בעריכה אפשר למלא גם זמני הכנה, רמת קושי (כמה קל להצליח), רמת מאמץ (כמה צריך להשקיע), איך מגישים, ו"צריך עוד" (כלים וציוד). כל אלה לא חובה, ומה שריק לא מוצג.</li>
@@ -2097,7 +2126,7 @@ const HELP = [
     <li><b>שינויים ברשימה עצמה,</b> במצב עריכה: לחיצה על שם הרשימה משנה את השם ואת התאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
     <p>הרשימות אישיות, ומופיעות בטלפון ובמחשב.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
-    <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
+    <p>בתחתית המסך מופיעה תגית קטנה עם הזמן שנשאר. כשיש כמה טיימרים, היא מראה את זה שיסתיים ראשון ואת מספר האחרים, למשל (+2). לחיצה עליה מציגה את כולם, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
   ['הוספת מתכון', `<p>לוחצים על ה־<b>+</b> במסך הפתיחה ובוחרים:</p><ul>
     <li><b>הדבקת טקסט:</b> מעתיקים מתכון ומדביקים. האפליקציה מפרידה לבד בין השם, הרכיבים ואופן ההכנה. מה שהיא לא בטוחה לגביו מסומן בצהוב, והכפתור ⇄ מעביר שורה בין רכיבים לאופן הכנה. פורמט מומלץ: שם בשורה הראשונה, אחריו הרכיבים, שורה ריקה, ואופן ההכנה. גם שורות כמו "צריך עוד: קערה, מיקסר", "רמת קושי: קל" ו"זמן הכנה כולל: שעה" מזוהות לבד.</li>
     <li><b>הכתבה קולית:</b> לוחצים על המיקרופון ומקריאים. אומרים "שורה חדשה" כדי לרדת שורה, ו"שורה ריקה" בין הרכיבים לאופן ההכנה.</li>
