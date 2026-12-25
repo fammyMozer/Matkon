@@ -372,5 +372,18 @@ details summary { cursor: pointer; font-weight: 600; }
 .filter-btns [hidden] { display: none; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: .92rem; }
 .legend .dot { margin-inline-end: 6px; }
-.names button { display: block; width: 100%; padding: 13px 16px; border: 0; background: none; text-align: start; }
-.names button:active { background: var(--accent-soft); }
+
+/* ---------- 1.7.1 ---------- */
+.marks li { display: flex; align-items: stretch; min-height: 52px; }
+.marks li > button { border: 0; background: none; padding: 8px 6px; }
+.marks li > button:active { background: var(--accent-soft); }
+.marks [data-mark] { flex: none; width: 54px; display: grid; place-items: center; }
+.marks .dot { width: 24px; height: 24px; margin: 0; }
+.marks [data-name] { flex: 1; text-align: start; overflow-wrap: anywhere; }
+.marks [data-peek] { flex: none; width: 52px; display: grid; place-items: center; color: var(--muted); }
+.marks .wait { padding: 13px 16px; }
+.rename { flex: 1; display: flex; align-items: center; gap: 6px; padding: 6px 10px; }
+.rename .field { flex: 1; min-width: 0; }
+.rename .mini { width: 42px; height: 42px; }
+.rename .mini:not([data-cancel]) { color: var(--ok); }
+.how-to { margin: 0 0 12px; padding-inline-start: 28px; }

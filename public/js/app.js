@@ -554,6 +554,7 @@ const ICON = {
   search: '<svg viewBox="0 0 24 24" width="20" height="20"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   mic: '<svg viewBox="0 0 24 24" width="28" height="28"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   swap: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M7 7h11l-3-3M17 17H6l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/></svg>',
   x: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   check: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 };
@@ -844,45 +845,114 @@ function nameItem(r, note = '') {
   return `<li><a href="#/r/${esc(r.id)}">${dot(r)}${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a></li>`;
 }
 
-// ---------- marking many recipes in a row ----------
+// ---------- going over many recipes: mark, rename, look, delete ----------
 
 function renderMark() {
   shell({
     back: '#/settings',
     title: 'סימון מתכונים',
-    body: `<p class="hint">לחיצה על מתכון מסמנת אותו "${STATUS.good}". לחיצה נוספת מבטלת.</p>
+    body: `<ul class="hint how-to">
+        <li><b>העיגול:</b> סימון "${STATUS.good}", או ביטול.</li>
+        <li><b>השם:</b> שינוי שם.</li>
+        <li><b>העין:</b> הצגת המתכון, ומחיקה.</li></ul>
       <p class="legend" id="mark-count"></p>
-      <ul class="names" id="mark-list"></ul>`
+      <ul class="names marks" id="mark-list"></ul>`
   });
   const list = $('#mark-list');
+  let editing = null;   // the id of the recipe whose name is open for a change
+  const rowOf = id => $$('[data-row]', list).find(li => li.dataset.row === id);
   const count = () => {
     const all = [...state.recipes.values()];
     $('#mark-count').innerHTML = Object.entries(STATUS).map(([k, name]) => `<span><span class="dot ${k}"></span>${name}: <bdi>${all.filter(r => statusOf(r) === k).length}</bdi></span>`).join('');
   };
-  const row = r => `${dot(r)}${esc(r.title)}${r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}`;
+  const row = r => (editing === r.id
+    ? `<form class="rename"><input class="field" value="${esc(r.title)}" aria-label="שם המתכון" enterkeyhint="done"><button class="mini" aria-label="שמירת השם">${ICON.check}</button><button type="button" class="mini" data-cancel aria-label="ביטול">${ICON.x}</button></form>`
+    : `<button data-mark aria-pressed="${statusOf(r) === 'good'}" aria-label="סימון ${esc(r.title)} כמוכר ומוצלח">${dot(r)}</button>
+      <button data-name title="שינוי שם">${esc(r.title)}${r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}</button>
+      <button data-peek aria-label="הצגת ${esc(r.title)}">${ICON.eye}</button>`);
   const draw = () => {
-    list.innerHTML = state.ready ? sortedRecipes().map(r => `<li><button data-mark="${esc(r.id)}" aria-pressed="${statusOf(r) === 'good'}">${row(r)}</button></li>`).join('') : '<li class="muted">טוען…</li>';
+    list.innerHTML = state.ready ? sortedRecipes().map(r => `<li data-row="${esc(r.id)}">${row(r)}</li>`).join('') : '<li class="muted wait">טוען…</li>';
     count();
   };
+  const redraw = id => { const li = rowOf(id), r = state.recipes.get(id); if (li && r) li.innerHTML = row(r); };
   draw();
-  // The rows stay where they are; only what changed is drawn again.
+  // The rows stay where they are, also after a new name; only what changed is drawn again.
   const off = onChange(what => {
     if (what !== 'recipes') return;
-    const rows = $$('[data-mark]', list);
-    if (rows.length !== state.recipes.size || rows.some(b => !state.recipes.has(b.dataset.mark))) { draw(); return; }
-    rows.forEach(b => { const r = state.recipes.get(b.dataset.mark); b.innerHTML = row(r); b.setAttribute('aria-pressed', statusOf(r) === 'good'); });
+    const rows = $$('[data-row]', list), ids = new Set(rows.map(li => li.dataset.row));
+    if (!editing && [...state.recipes.keys()].some(id => !ids.has(id))) { draw(); return; }
+    rows.forEach(li => {
+      if (!state.recipes.has(li.dataset.row)) { if (editing === li.dataset.row) editing = null; li.remove(); } else if (li.dataset.row !== editing) redraw(li.dataset.row);
+    });
     count();
   });
-  window.addEventListener('hashchange', off, { once: true });
-  list.addEventListener('click', e => {
-    const b = e.target.closest('[data-mark]');
-    if (b) toggleGood(state.recipes.get(b.dataset.mark));
+  const leave = () => { if (location.hash !== '#/mark') { off(); window.removeEventListener('hashchange', leave); } };
+  window.addEventListener('hashchange', leave);
+
+  const typed = () => $('.rename input', list)?.value.trim() ?? '';
+  const changed = () => !!editing && state.recipes.has(editing) && typed() !== state.recipes.get(editing).title;
+  const close = () => { const id = editing; editing = null; if (id) redraw(id); };
+  async function saveName() {
+    const id = editing, name = typed(), r = state.recipes.get(id);
+    if (!r || !changed()) { close(); return true; }
+    if (!name) { toast('צריך לתת למתכון שם'); return false; }
+    const k = normalize(name);
+    if ([...state.recipes.values()].some(x => x.id !== id && normalize(x.title) === k)
+      && !await confirmBox('השם כבר קיים', `כבר יש מתכון בשם "${name}". להמשיך?`, 'שמירת השם')) return false;
+    try { await saveRecipe({ ...r, title: name }); } catch (e) { console.error(e); toast('השמירה לא הצליחה. בדקו את החיבור ונסו שוב.'); return false; }
+    close();
+    toast('השם נשמר');
+    return true;
+  }
+  view = { dirty: changed, save: saveName, discard: close };
+
+  list.addEventListener('submit', e => { e.preventDefault(); saveName(); });
+  list.addEventListener('keydown', e => { if (e.key === 'Escape' && editing) close(); });
+  list.addEventListener('click', async e => {
+    const id = e.target.closest('[data-row]')?.dataset.row, r = state.recipes.get(id);
+    if (!r) return;
+    if (e.target.closest('[data-cancel]')) close();
+    if (e.target.closest('[data-mark]')) toggleGood(r);
+    if (e.target.closest('[data-peek]')) peek(r);
+    if (e.target.closest('[data-name]')) {
+      if (editing && !await saveName()) return;
+      editing = id;
+      redraw(id);
+      const input = $('.rename input', list);
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
   });
+}
+
+// The recipe in a window over the list.
+function peek(r) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal preview" role="dialog" aria-modal="true"><article class="recipe">${recipeBody(r, false, true)}</article>
+    <div class="modal-actions"><button class="btn primary" data-close>סגירה</button><button class="btn danger" data-del>מחיקה</button></div></div>`;
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); window.removeEventListener('hashchange', close); };
+  window.addEventListener('hashchange', close);
+  wrap.addEventListener('click', async e => {
+    if (e.target === wrap || e.target.closest('[data-close]')) close();
+    if (e.target.closest('[data-del]') && await askDelete(r)) close();
+  });
+}
+
+// Asks twice, then moves the recipe to the recycle bin.
+async function askDelete(r) {
+  if (!await confirmBox('מחיקת מתכון', `למחוק את "${r.title}"?`, 'מחיקה', 'danger')) return false;
+  if (!await confirmBox('האם את/ה בטוח/ה?', `האם את/ה בטוח/ה שברצונך למחוק את המתכון? אפשר יהיה לשחזר אותו מסל המחזור במשך ${TRASH_DAYS} יום.`, 'כן, למחוק', 'danger')) return false;
+  try { await deleteRecipe(r.id); } catch (e) { console.error(e); toast('המחיקה לא הצליחה. בדקו את החיבור ונסו שוב.'); return false; }
+  toast('המתכון עבר לסל המחזור');
+  return true;
 }
 
 // ---------- recipe: browsing ----------
 
-function recipeBody(r, cook = false) {
+// peeking: only to look at, with nothing to press.
+function recipeBody(r, cook = false, peeking = false) {
   const meta = [];
   if (r.source) meta.push(`<p class="src-line">${esc(r.source)}</p>`);
   if (r.yield) meta.push(`<p class="yield">כמות: ${esc(r.yield)}</p>`);
@@ -906,7 +976,7 @@ function recipeBody(r, cook = false) {
     </section>`;
   }).join('');
   // A recipe that is only offered to me has no id yet, and nothing to mark.
-  const status = r.id && !cook ? `<p class="status"><span>${STATUS[statusOf(r)]}</span><button class="btn small" data-good>${statusOf(r) === 'good' ? 'ביטול הסימון' : 'סימון כמוכר ומוצלח'}</button></p>` : '';
+  const status = r.id && !cook && !peeking ? `<p class="status"><span>${STATUS[statusOf(r)]}</span><button class="btn small" data-good>${statusOf(r) === 'good' ? 'ביטול הסימון' : 'סימון כמוכר ומוצלח'}</button></p>` : '';
   const next = (r.notes || '').trim() ? `<div class="next-time"><b>הערות לפעם הבאה</b><p>${esc(r.notes.trim())}</p></div>` : '';
   const reset = cook && (r.sections || []).some(s => (s.ingredients || []).length)
     ? '<button class="btn small reset-ing" data-reset-ing>החזרת כל הרכיבים</button>' : '';
@@ -1220,13 +1290,8 @@ function renderEdit(id) {
     if (e.target.closest('#cancel')) { go(backTo); return; }
     if (e.target.closest('#skip')) { dirty = false; nextDraft(); return; }
     if (e.target.closest('#del')) {
-      const one = await confirmBox('מחיקת מתכון', `למחוק את "${r.title}"?`, 'מחיקה', 'danger');
-      if (!one) return;
-      const two = await confirmBox('האם את/ה בטוח/ה?', `האם את/ה בטוח/ה שברצונך למחוק את המתכון? אפשר יהיה לשחזר אותו מסל המחזור במשך ${TRASH_DAYS} יום.`, 'כן, למחוק', 'danger');
-      if (!two) return;
+      if (!await askDelete({ id, title: r.title })) return;
       dirty = false;
-      await deleteRecipe(id);
-      toast('המתכון עבר לסל המחזור');
       go('#/');
     }
   });
@@ -1614,7 +1679,7 @@ const HELP = [
     <li><span class="dot good"></span><b>ירוק:</b> מוכר ומוצלח. מסמנים בכפתור שבראש המתכון.</li>
     <li><span class="dot fix"></span><b>כתום:</b> מצריך שיפור. מופיע לבד כשכותבים "הערות לפעם הבאה" במסך העריכה, למשל "יותר מדי מתוק". ההערה מוצגת בראש המתכון, גם במצב הכנה.</li>
     <li><span class="dot none"></span><b>אפור:</b> עוד לא הוגדר.</li></ul>
-    <p>כשהשיפור הצליח, מסמנים "מוכר ומוצלח" וההערה נמחקת. כדי לסמן הרבה מתכונים ברצף: הגדרות ← סימון מתכונים מוכרים ומוצלחים. אפשר גם לסנן לפי העיגולים, ברשימה "מה כבר ניסיתי". הסימון אישי ולא עובר בשיתוף.</p>`],
+    <p>כשהשיפור הצליח, מסמנים "מוכר ומוצלח" וההערה נמחקת. כדי לסמן הרבה מתכונים ברצף: הגדרות ← סימון מתכונים מוכרים ומוצלחים. שם לחיצה על העיגול מסמנת, לחיצה על השם משנה אותו, והעין מציגה את המתכון ומאפשרת למחוק אותו. אפשר גם לסנן לפי העיגולים, ברשימה "מה כבר ניסיתי". הסימון אישי ולא עובר בשיתוף.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
     <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
   ['הוספת מתכון', `<p>לוחצים על ה־<b>+</b> במסך הפתיחה ובוחרים:</p><ul>

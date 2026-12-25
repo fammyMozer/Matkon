@@ -1,4 +1,4 @@
-export const VERSION = '1.7.0';
+export const VERSION = '1.7.1';
 // The newest Android app. Raise it together with android/app/build.gradle.
 export const ANDROID_VERSION = '1.7.0';
 
