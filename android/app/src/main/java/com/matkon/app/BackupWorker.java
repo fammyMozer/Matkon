@@ -98,6 +98,7 @@ public class BackupWorker extends Worker {
             DocumentReference settings = home.collection("meta").document("settings");
             DocumentSnapshot choices = Tasks.await(settings.get(Source.SERVER), 60, TimeUnit.SECONDS);
             Object categories = choices.get("categories");
+            Object lists = Tasks.await(home.collection("meta").document("lists").get(Source.SERVER), 60, TimeUnit.SECONDS).get("lists");
 
             JSONArray recipes = new JSONArray();
             for (DocumentSnapshot d : docs) {
@@ -112,6 +113,7 @@ public class BackupWorker extends Worker {
             for (String f : new String[]{"groups", "products"}) {
                 if (choices.get(f) != null) data.put(f, toJson(choices.get(f)));
             }
+            if (lists instanceof Map && !((Map<?, ?>) lists).isEmpty()) data.put("lists", toJson(lists));
             int hash = data.toString().hashCode();
 
             Map<String, Object> drive = new HashMap<>();

@@ -387,3 +387,39 @@ details summary { cursor: pointer; font-weight: 600; }
 .rename .mini { width: 42px; height: 42px; }
 .rename .mini:not([data-cancel]) { color: var(--ok); }
 .how-to { margin: 0 0 12px; padding-inline-start: 28px; }
+
+/* ---------- 1.8.0 ---------- */
+@media (max-width: 440px) {
+  .top { gap: 4px; padding-inline: 6px; }
+  .nav-btns { gap: 0; }
+  .top-actions { gap: 2px; }
+  .icon-btn { min-width: min(42px, 10.6vw); padding: 0; }
+}
+.lists-btn { width: 100%; margin: 6px 0 14px; color: var(--accent); }
+.lists-btn[hidden], #plan-add[hidden], #plan-acts[hidden] { display: none; }
+.lists, #lists .section-title, #plan-now .section-title { margin-top: 16px; }
+.plan-info { margin: 0 0 12px; }
+.plan { list-style: none; margin: 10px 0 0; padding: 0; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.plan li { display: flex; align-items: center; min-height: 54px; }
+.plan li + li { border-top: 1px solid var(--border); }
+.plan .what { flex: 1; min-width: 0; padding: 12px 6px 12px 14px; border: 0; background: none; color: var(--text); text-align: start; text-decoration: none; overflow-wrap: anywhere; }
+.plan .tick-btn { flex: none; align-self: stretch; width: 54px; display: grid; place-items: center; border: 0; background: none; }
+.plan .tick { width: 26px; height: 26px; border: 2px solid var(--muted); border-radius: 7px; display: grid; place-items: center; color: transparent; }
+.plan .done .tick { background: var(--ok); border-color: var(--ok); color: #fff; }
+.plan .done .what { color: var(--done); }
+.plan .done .txt { text-decoration: line-through; }
+.plan .done-sep { min-height: 0; padding: 10px 14px 6px; gap: 8px; font-size: .88rem; font-weight: 700; color: var(--ok); }
+.plan .done-sep::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--ok) 50%, transparent); }
+.plan .src { color: var(--muted); font-size: .82em; }
+.plan .mini { margin-inline-end: 6px; }
+.plan > li:not(:has(.tick-btn)) .what { padding-inline-start: 14px; }
+.busy { display: inline-block; padding: 1px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: .8rem; font-weight: 700; }
+#plan-add { display: grid; gap: 10px; margin-top: 14px; }
+#plan-acts { margin-top: 28px; }
+.pick label { display: flex; align-items: center; gap: 12px; min-height: 50px; padding: 8px 14px; }
+.pick input { flex: none; width: 22px; height: 22px; accent-color: var(--accent); }
+.pick .dot { margin: 0; }
+.pick { margin-top: 12px; }
+.menu li button { width: 100%; padding: 13px 14px; border: 0; background: none; text-align: start; font-weight: 600; }
+.menu li button:disabled { color: var(--muted); }
+.menu .miss { display: block; color: var(--muted); font-size: .85em; font-weight: 400; }

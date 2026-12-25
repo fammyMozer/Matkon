@@ -71,6 +71,8 @@ export const state = {
   email: '',
   role: null,          // 'owner' | 'admin' | 'user' | null (no access)
   recipes: new Map(),  // id -> recipe
+  lists: new Map(),    // id -> {id, name, date, created, items: [{id, r, title, text, done, pos}]}
+  listsReady: false,
   settings: blankSettings(),
   glossary: buildGlossary(),
   allowed: [],         // [{email, role, name}] for admins
@@ -123,6 +125,8 @@ export function watchAuth(cb) {
     state.email = user ? (user.email || '').toLowerCase() : '';
     state.role = null;
     state.recipes = new Map();
+    state.lists = new Map();
+    state.listsReady = false;
     state.settings = blankSettings();
     state.glossary = buildGlossary();
     state.settingsReady = false;
@@ -153,6 +157,7 @@ export const isAdmin = () => state.role === 'owner' || state.role === 'admin';
 // ---------- live data ----------
 
 function userCol(name) { return collection(db, 'users', state.user.uid, name); }
+function listsRef() { return doc(db, 'users', state.user.uid, 'meta', 'lists'); }
 function settingsRef() { return doc(db, 'users', state.user.uid, 'meta', 'settings'); }
 
 function startData() {
@@ -199,6 +204,12 @@ function startData() {
     state.glossary = buildGlossary(state.settings.products);
     state.settingsReady = true;
     emit('settings');
+  }, err => console.error(err)));
+
+  unsubs.push(onSnapshot(listsRef(), snap => {
+    state.lists = readLists(snap.exists() ? snap.data().lists : {});
+    state.listsReady = true;
+    emit('lists');
   }, err => console.error(err)));
 
   unsubs.push(onSnapshot(doc(db, 'app', 'owner'), snap => {
@@ -255,6 +266,46 @@ function cleanRecipe(r) {
     })).filter(s => s.title || s.ingredients.length || s.steps.length)
   };
 }
+
+// ---------- lists of what to prepare ----------
+
+// All the lists are in one document. Every line is written by itself, so marks made on two
+// devices do not undo each other. null instead of a list or a line: it was deleted.
+function readLists(raw) {
+  return new Map(Object.entries(raw || {}).filter(([, l]) => l && l.name).map(([id, l]) => [id, {
+    id, name: l.name, date: l.date || '', created: l.created || 0,
+    items: Object.entries(l.items || {}).filter(([, x]) => x && (x.r || x.text))
+      .map(([iid, x]) => ({ id: iid, r: x.r || '', title: x.title || '', text: x.text || '', done: !!x.done, pos: x.pos || 0 }))
+      .sort((a, b) => a.pos - b.pos || (a.id < b.id ? -1 : 1))
+  }]));
+}
+const newId = () => doc(userCol('recipes')).id;
+const writeLists = lists => settle(setDoc(listsRef(), { lists }, { merge: true }));
+export const sortedLists = () => [...state.lists.values()].sort((a, b) => b.created - a.created);
+
+// entries: [{r, title}] for recipes, [{text}] for free lines
+const asItems = (entries, from) => Object.fromEntries(entries.map((x, i) => [newId(),
+  { ...(x.r ? { r: x.r, title: x.title || '' } : { text: x.text }), done: false, pos: from + i }]));
+export async function createList(name, date, entries = []) {
+  const id = newId();
+  await writeLists({ [id]: { name, date, created: Date.now(), items: asItems(entries, 1) } });
+  return id;
+}
+export const saveList = (id, patch) => writeLists({ [id]: patch });
+export const deleteList = id => writeLists({ [id]: null });
+export const addToList = (l, entries) => saveList(l.id, { items: asItems(entries, Math.max(0, ...l.items.map(x => x.pos)) + 1) });
+export const saveLine = (listId, lineId, patch) => saveList(listId, { items: { [lineId]: patch } });
+export function moveLine(l, lineId, by) {
+  const ids = l.items.map(x => x.id), at = ids.indexOf(lineId), to = at + by;
+  if (at < 0 || to < 0 || to >= ids.length) return null;
+  [ids[at], ids[to]] = [ids[to], ids[at]];
+  return saveList(l.id, { items: Object.fromEntries(ids.map((id, i) => [id, { pos: i + 1 }])) });
+}
+// The same shape as in the cloud, for the backup.
+const listsData = () => Object.fromEntries([...state.lists.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(l => [l.id, {
+  name: l.name, date: l.date, created: l.created,
+  items: Object.fromEntries(l.items.map(({ id, r, title, text, done, pos }) => [id, { ...(r ? { r, title } : { text }), done, pos }]))
+}]));
 
 // ---------- shared recipes ----------
 
@@ -497,13 +548,13 @@ function backupData() {
   const recipes = [...state.recipes.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(r => ({
     id: r.id, ...cleanRecipe(r), ...(r.shareId ? { shareId: r.shareId, baseHash: r.baseHash || '' } : {})
   }));
-  return { app: 'Matkon', format: 1, categories: state.settings.categories, groups: state.settings.groups, products: state.settings.products, recipes };
+  return { app: 'Matkon', format: 1, categories: state.settings.categories, groups: state.settings.groups, products: state.settings.products, ...(state.lists.size ? { lists: listsData() } : {}), recipes };
 }
 const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
 
 // A backup is due when a day has passed since the last one and something changed.
 export function backupDue() {
-  if (!state.ready || !state.settingsReady || !state.recipes.size) return false;
+  if (!state.ready || !state.settingsReady || !state.listsReady || !state.recipes.size) return false;
   const d = state.settings.drive;
   if (isApp) return !phone.autoBackup;   // there the phone does it by itself, once it is turned on
   if (!d) return true;
@@ -531,12 +582,14 @@ export async function openBackup(id) {
     b = { ...b, ...Object.fromEntries(kept.map(k => [k, now[k]])) };
     if (JSON.stringify(cleanRecipe(now)) !== JSON.stringify(cleanRecipe(b))) different.push({ ...b, id: now.id });
   });
-  return { categories: data.categories || [], groups: data.groups || {}, products: data.products || {}, missing, different };
+  const lists = Object.fromEntries(Object.entries(data.lists || {}).filter(([id, l]) => l && l.name && !state.lists.has(id)));
+  return { categories: data.categories || [], groups: data.groups || {}, products: data.products || {}, lists, missing, different };
 }
 // Recipes that are not in the backup are never touched.
-export async function restoreRecipes(list, { categories, groups, products }) {
+export async function restoreRecipes(list, { categories, groups, products, lists }) {
   // The choices made since then win over those in the backup.
   await setDoc(settingsRef(), { groups: { ...groups, ...state.settings.groups }, products: { ...products, ...state.settings.products } }, { merge: true });
+  if (Object.keys(lists).length) await writeLists(lists);
   await addCategories([...new Set([...categories, ...list.flatMap(r => r.categories || [])])]);
   for (let i = 0; i < list.length; i += 200) {
     const batch = writeBatch(db);

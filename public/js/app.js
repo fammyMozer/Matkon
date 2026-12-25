@@ -9,7 +9,8 @@ import {
   shareRecipe, shareAll, acceptItem, declineItem, appUsers, isAppUser, isChangedLocally, contentOf,
   deviceCopy, setDeviceCopy, TRASH_DAYS, watchTrash, restoreFromTrash, deleteForever,
   backupDue, backupNow, driveBackups, openBackup, restoreRecipes,
-  groupOf, categoriesIn, knownTools, saveProduct, setGood
+  groupOf, categoriesIn, knownTools, saveProduct, setGood,
+  sortedLists, createList, saveList, deleteList, addToList, saveLine, moveLine
 } from './store.js';
 import { esc, ingredientHtml, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, linksOf, linkLine, recipesToText, DETAILS, detailLines, splitTools } from './text.js';
 import { parseQuery, partMatches, splitNames, DEFAULT_PRODUCTS } from './products.js';
@@ -461,6 +462,7 @@ function silence() { if (hasSound()) ringStop(); if (alarmLoop) { clearInterval(
 
 let view = null;           // current view object {dirty(), save()}
 let lastHash = location.hash || '#/';
+let redraw = null;         // set by the list screens: draws them again when the data changes
 
 function go(hash) { location.hash = hash; }
 
@@ -489,7 +491,10 @@ window.addEventListener('beforeunload', e => {
 });
 
 function route() {
+  const from = lastHash;
   lastHash = location.hash || '#/';
+  rememberWay(from, lastHash);
+  redraw = null;
   const parts = lastHash.replace(/^#\/?/, '').split('/').filter(Boolean);
   keepAwake(false);
   document.body.classList.remove('cooking');
@@ -504,6 +509,10 @@ function route() {
   if (a === 'r' && b && !c) return renderRecipe(b);
   if (a === 'r' && b && c === 'cook') return renderCook(b);
   if (a === 'r' && b && c === 'edit') return renderEdit(b);
+  if (a === 'lists') return renderLists();
+  if (a === 'list' && !b) return openCurrentList();
+  if (a === 'list' && c === 'add') return renderPick(b);
+  if (a === 'list') return renderList(b);
   if (a === 'new') return renderEdit(null);
   if (a === 'add' && !b) return renderAdd();
   if (a === 'add' && b === 'paste') return renderPaste(false);
@@ -520,6 +529,19 @@ function route() {
   return renderHome();
 }
 
+// The way back from a recipe: to the list it was opened from, or to the main screen.
+const cameFrom = new Map(), cookFrom = new Map();   // recipe id -> address
+function rememberWay(from, to) {
+  const m = to.match(/^#\/r\/([^/]+)(\/cook)?$/);
+  if (!m) return;
+  const list = /^#\/list\/[^/]+$/.test(from) ? from : null;
+  if (list) (m[2] ? cookFrom : cameFrom).set(m[1], list);
+  else if (m[2] && from === `#/r/${m[1]}`) cookFrom.delete(m[1]);
+  else if (!m[2] && !from.startsWith('#/r/')) cameFrom.delete(m[1]);
+}
+
+const listBtn = () => (/^#\/lists?(\/[^/]+)?$/.test(location.hash) ? '' : `<button class="icon-btn" data-go="#/list" aria-label="רשימת ההכנה" title="רשימת ההכנה">${ICON.list}</button>`);
+
 function shell({ title = 'Matkon', back = null, actions = '', body = '', fab = false, cls = '' }) {
   appEl.className = cls;
   appEl.innerHTML = `
@@ -527,6 +549,7 @@ function shell({ title = 'Matkon', back = null, actions = '', body = '', fab = f
       ${back ? `<div class="nav-btns">
         <button class="icon-btn" data-go="${esc(back)}" aria-label="חזרה">${ICON.back}</button>
         <button class="icon-btn" data-go="#/" data-home aria-label="מסך הפתיחה">${ICON.home}</button>
+        ${listBtn()}
         ${location.hash.startsWith('#/settings') ? '' : `<button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`}
         ${location.hash.startsWith('#/help') ? '' : `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button>`}
       </div>` : '<span class="logo">Matkon</span>'}
@@ -548,6 +571,9 @@ const ICON = {
   gear: '<svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84a.47.47 0 00-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 00-.59.22L2.74 8.87a.47.47 0 00.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 00-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 110-7.2 3.6 3.6 0 010 7.2z"/></svg>',
   home: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 10.5L12 4l8 6.5V20h-5.5v-6h-5v6H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   help: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.6 9.4a2.5 2.5 0 014.9.7c0 1.7-2.5 2.2-2.5 3.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17.2" r="1.2" fill="currentColor"/></svg>',
+  list: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M3.5 6.5l1.6 1.6L8 5M3.5 12.5l1.6 1.6L8 11M3.5 18.5l1.6 1.6L8 17M11.5 6.5h9M11.5 12.5h9M11.5 18.5h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  up: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  down: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   share: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="18" cy="5.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="18.5" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.2 10.8l7.6-4M8.2 13.2l7.6 4" stroke="currentColor" stroke-width="2"/></svg>',
   timer: '<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="13.5" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 9.5v4l2.5 2M9.5 2.8h5M12 2.8V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   inbox: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M3.5 13.5l2.6-7.2A1.5 1.5 0 017.5 5.3h9a1.5 1.5 0 011.4 1l2.6 7.2V19a1 1 0 01-1 1h-15a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
@@ -655,7 +681,7 @@ function renderHome() {
   home.open = false;
   if (freshHome) { Object.assign(home, { q: '', partial: false, sel: {}, list: '' }); saveHome(); freshHome = false; }
   shell({
-    actions: `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button><button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`,
+    actions: `${listBtn()}<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button><button class="icon-btn" data-go="#/settings" aria-label="הגדרות">${ICON.gear}</button>`,
     fab: true,
     body: `
       ${installBar()}
@@ -669,6 +695,7 @@ function renderHome() {
         <label class="check-line"><input type="checkbox" id="partial" ${home.partial ? 'checked' : ''}> מצא גם חלק ממילה</label>
         <span class="filter-btns"><button class="btn small" id="clear-all" hidden>ניקוי הכול</button><button class="btn small" id="toggle-filter"></button></span>
       </div>
+      <button class="btn lists-btn" data-go="#/lists">${ICON.list} רשימות הכנה</button>
       <div id="cats"></div>
       <div id="recent"></div>
       <div id="list"></div>`
@@ -769,7 +796,7 @@ function drawHomeList() {
   const fitting = full.filter(r => groups.every(g => fits(r, g))).length;
   const catsEl = $('#cats'), focused = document.activeElement?.dataset?.cat, top = $('ul', catsEl)?.scrollTop || 0;
   $('#recent').hidden = $('#list').hidden = home.open;
-  $('.fab').hidden = home.open;
+  $('.fab').hidden = $('.lists-btn').hidden = home.open;
   catsEl.innerHTML = !home.open ? '' : `<div class="filter-box">${groups.map(g => {
     if (!g.items.length || (g.id === 'serve' && !all.some(r => r.serve))) return '';
     const pool = full.filter(r => groups.every(x => (x === g && g.any) || fits(r, x)));
@@ -976,7 +1003,7 @@ function recipeBody(r, cook = false, peeking = false) {
     </section>`;
   }).join('');
   // A recipe that is only offered to me has no id yet, and nothing to mark.
-  const status = r.id && !cook && !peeking ? `<p class="status"><span>${STATUS[statusOf(r)]}</span><button class="btn small" data-good>${statusOf(r) === 'good' ? 'ביטול הסימון' : 'סימון כמוכר ומוצלח'}</button></p>` : '';
+  const status = r.id && !cook && !peeking ? `<p class="status"><span>${STATUS[statusOf(r)]}</span><button class="btn small" data-good>${statusOf(r) === 'good' ? 'ביטול הסימון' : 'סימון כמוכר ומוצלח'}</button><button class="btn small" data-to-list>הוספה לרשימה</button></p>` : '';
   const next = (r.notes || '').trim() ? `<div class="next-time"><b>הערות לפעם הבאה</b><p>${esc(r.notes.trim())}</p></div>` : '';
   const reset = cook && (r.sections || []).some(s => (s.ingredients || []).length)
     ? '<button class="btn small reset-ing" data-reset-ing>החזרת כל הרכיבים</button>' : '';
@@ -988,17 +1015,18 @@ function renderRecipe(id) {
   if (!r) return waitFor(id, () => renderRecipe(id));
   pushRecent(id);
   shell({
-    back: '#/',
+    back: cameFrom.get(id) || '#/',
     title: '',
     actions: `<button class="icon-btn" id="share" aria-label="שיתוף המתכון">${ICON.share}</button>`,
     body: `<article class="recipe">${recipeBody(r)}</article>
       <div class="bottom-bar">
-        <button class="btn primary big" data-go="#/r/${esc(id)}/cook">התחל הכנה</button>
+        <button class="btn primary big" data-go="#/r/${esc(id)}/cook">${cookState(id) ? 'המשך הכנה' : 'התחל הכנה'}</button>
         <button class="btn big" data-go="#/r/${esc(id)}/edit">עריכה</button>
       </div>`
   });
   $('#share').onclick = () => openShare(r);
   $('[data-good]').onclick = () => toggleGood(r);
+  $('[data-to-list]').onclick = () => chooseList(r);
 }
 
 function waitFor(id, again) {
@@ -1014,13 +1042,29 @@ function waitFor(id, again) {
 // ---------- recipe: cooking mode ----------
 
 const COOK_MIN = 16, COOK_MAX = 44;
+// Where the cooking stands, for each recipe by itself: what is marked and the place on the screen.
+// It stays on this device until "סיום הכנה", also when moving to other recipes or closing the app.
+let cookMem = null;
+function cookAll() {
+  if (cookMem) return cookMem;   // only when the browser does not allow saving
+  try { return JSON.parse(localStorage.getItem('cooking') || '{}') || {}; } catch { return {}; }
+}
+const cookState = id => cookAll()[id] || null;
+function keepCook(id, value) {   // null: finished
+  const all = cookAll();
+  if (value) all[id] = value; else delete all[id];
+  try { localStorage.setItem('cooking', JSON.stringify(all)); } catch { cookMem = all; }
+}
+const cookingNow = () => Object.entries(cookAll()).sort((a, b) => b[1].at - a[1].at).map(([id]) => state.recipes.get(id)).filter(Boolean);
+
 function cookSize() { const v = +localStorage.getItem('cookSize'); return v >= COOK_MIN && v <= COOK_MAX ? v : 24; }
 
 function renderCook(id) {
   const r = state.recipes.get(id);
   if (!r) return waitFor(id, () => renderCook(id));
+  const back = cookFrom.get(id) || `#/r/${id}`;
   shell({
-    back: `#/r/${id}`,
+    back,
     title: '',
     cls: 'cook-mode',
     actions: `
@@ -1028,7 +1072,7 @@ function renderCook(id) {
       <button class="icon-btn txt-btn" id="smaller" aria-label="הקטנת אות">א-</button>
       <button class="icon-btn txt-btn" id="bigger" aria-label="הגדלת אות">א+</button>`,
     body: `<article class="recipe cook">${recipeBody(r, true)}</article>
-      <div class="bottom-bar"><button class="btn big" data-go="#/r/${esc(id)}">סיום הכנה</button></div>`
+      <div class="bottom-bar"><button class="btn big" id="end-cook">סיום הכנה</button></div>`
   });
   document.body.classList.add('cooking');
   const art = $('.recipe.cook');
@@ -1037,6 +1081,7 @@ function renderCook(id) {
   $('#smaller').onclick = () => setSize(Math.max(COOK_MIN, cookSize() - 2));
   $('#bigger').onclick = () => setSize(Math.min(COOK_MAX, cookSize() + 2));
   keepAwake(true);
+  $('#end-cook').onclick = () => { keepCook(id, null); go(back); };
 
   $('#add-timer').onclick = async () => {
     const v = await modal({ title: 'טיימר', input: { type: 'number', placeholder: 'כמה דקות?' }, buttons: [{ label: 'הפעלה', value: true, kind: 'primary' }, { label: 'ביטול', value: null }] });
@@ -1059,12 +1104,14 @@ function renderCook(id) {
     }
     if (e.target.closest('[data-reset-ing]')) {
       $$('ul.ing', art).forEach(list => { $$('li.done', list).forEach(x => x.classList.remove('done')); arrange(list); });
+      keepMarks();
       return;
     }
     const li = e.target.closest('li[data-k]');
     if (!li) return;
     li.classList.toggle('done');
     arrange(li.parentElement);
+    keepMarks();
   });
   function arrange(list) {
     // Not done in the original order, then a "done" divider, then the done lines.
@@ -1082,6 +1129,267 @@ function renderCook(id) {
     }
   }
   const order = li => +li.dataset.k.split('-')[1];
+
+  // The words are kept with every mark, so it stays on its own line also after an edit.
+  const words = k => { const [s, i] = k.slice(1).split('-'); return r.sections[s][k[0] === 'i' ? 'ingredients' : 'steps'][i]; };
+  const saved = cookState(id) || { done: {}, y: 0 };
+  const keep = patch => keepCook(id, { ...(cookState(id) || saved), ...patch });
+  const keepMarks = () => keep({ done: Object.fromEntries($$('li.done', art).map(li => [li.dataset.k, words(li.dataset.k)])), at: Date.now() });
+  const lines = $$('li[data-k]', art);
+  Object.entries(saved.done).forEach(([k, text]) => {
+    const same = li => !li.classList.contains('done') && li.dataset.k[0] === k[0] && words(li.dataset.k) === text;
+    (lines.find(li => li.dataset.k === k && same(li)) || lines.find(same))?.classList.add('done');
+  });
+  $$('[data-list]', art).forEach(arrange);
+  keepMarks();
+  window.scrollTo(0, saved.y);
+  const here = location.hash;
+  let timer = null;
+  const onScroll = () => {
+    if (location.hash !== here || !art.isConnected) return;
+    const y = Math.round(window.scrollY);
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (cookState(id)) keep({ y }); }, 150);
+  };
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('hashchange', () => window.removeEventListener('scroll', onScroll), { once: true });
+}
+
+// ---------- lists of what to prepare ----------
+
+const SAVE_FAILED = 'השמירה לא הצליחה. בדקו את החיבור ונסו שוב.';
+const trySave = async p => { try { await p; return true; } catch (e) { console.error(e); toast(SAVE_FAILED); return false; } };
+const dayName = d => (d ? new Date(`${d}T12:00`).toLocaleDateString('he-IL', { weekday: 'long', day: 'numeric', month: 'long' }) : '');
+const progress = l => (l.items.length ? `<bdi>${l.items.filter(x => x.done).length}</bdi> מתוך <bdi>${l.items.length}</bdi> בוצעו` : 'רשימה ריקה');
+const setLastList = id => { try { localStorage.setItem('lastList', id); } catch { /* ignore */ } };
+const asEntry = r => ({ r: r.id, title: r.title });
+
+// The icon at the top leads straight to the list that was open last.
+function openCurrentList() {
+  shell({ back: '#/', title: 'רשימת הכנה', body: '<p class="muted">טוען…</p>' });
+  const open = () => {
+    if (!state.listsReady) return;
+    let last = null;
+    try { last = localStorage.getItem('lastList'); } catch { /* ignore */ }
+    const l = state.lists.get(last) || (state.lists.size === 1 ? sortedLists()[0] : null);
+    location.replace(l ? `#/list/${l.id}` : '#/lists');
+  };
+  redraw = open;
+  open();
+}
+
+// Asks for a name and a date. Resolves with {name, date}, or null.
+function listDialog(title, { name = '', date = '' } = {}, yes = 'שמירה') {
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = `<form class="modal" role="dialog" aria-modal="true"><h2>${esc(title)}</h2>
+      <label class="lbl">שם הרשימה<input class="field" name="name" value="${esc(name)}" placeholder="למשל: ארוחת בוקר" autocomplete="off"></label>
+      <label class="lbl">תאריך (לא חובה)<input class="field" name="date" type="date" value="${esc(date)}"></label>
+      <div class="modal-actions"><button class="btn primary">${esc(yes)}</button><button type="button" class="btn" data-no>ביטול</button></div></form>`;
+    document.body.appendChild(wrap);
+    const f = $('form', wrap);
+    f.elements.name.focus();
+    const done = v => { wrap.remove(); window.removeEventListener('hashchange', leave); resolve(v); };
+    const leave = () => done(null);
+    window.addEventListener('hashchange', leave);
+    wrap.addEventListener('click', e => { if (e.target === wrap || e.target.closest('[data-no]')) done(null); });
+    f.addEventListener('submit', e => {
+      e.preventDefault();
+      const v = f.elements.name.value.trim();
+      if (!v) { toast('צריך לתת לרשימה שם'); f.elements.name.focus(); return; }
+      done({ name: v, date: f.elements.date.value });
+    });
+  });
+}
+async function newList(entries = [], start = {}, title = 'רשימה חדשה') {
+  const v = await listDialog(title, start, 'יצירה');
+  if (!v) return null;
+  try { return await createList(v.name, v.date, entries); } catch (e) { console.error(e); toast(SAVE_FAILED); return null; }
+}
+
+// Recipes in the middle of cooking that are not in this list, so there is always a way back to them.
+function cookingNowHtml(l = null) {
+  const list = cookingNow().filter(r => !l || !l.items.some(x => x.r === r.id));
+  return list.length ? `<h2 class="section-title">בהכנה עכשיו</h2><ul class="names">${list.map(r => `<li><a href="#/r/${esc(r.id)}/cook">${dot(r)}${esc(r.title)}</a></li>`).join('')}</ul>` : '';
+}
+
+function renderLists() {
+  shell({
+    back: '#/',
+    title: 'רשימות הכנה',
+    body: '<button class="btn primary" id="new-list">רשימה חדשה</button><div id="lists"></div>'
+  });
+  $('#new-list').onclick = async () => { const id = await newList(); if (id) go(`#/list/${id}`); };
+  redraw = () => {
+    const all = sortedLists();
+    $('#lists').innerHTML = !state.listsReady ? '<p class="muted">טוען…</p>' : (all.length
+      ? `<ul class="names lists">${all.map(l => `<li><a href="#/list/${esc(l.id)}"><b>${esc(l.name)}</b><span class="miss">${[dayName(l.date), progress(l)].filter(Boolean).join(' · ')}</span></a></li>`).join('')}</ul>`
+      : '<p class="empty muted">עוד אין רשימות. ברשימה אפשר לרכז את כל מה שמתכננים להכין לאירוע, ולסמן V על מה שכבר בוצע.</p>') + cookingNowHtml();
+  };
+  redraw();
+}
+
+function renderList(id) {
+  setLastList(id);
+  let editing = false;
+  shell({
+    back: '#/lists',
+    title: 'רשימת הכנה',
+    body: `<div id="plan"></div>
+      <div id="plan-add" hidden>
+        <button class="btn primary" data-go="#/list/${esc(id)}/add">הוספת מתכונים</button>
+        <form class="name-row" id="free"><input class="field" placeholder="למשל: לחתוך ירקות" aria-label="שורה חופשית" autocomplete="off" enterkeyhint="done"><button class="btn">הוספה</button></form>
+      </div>
+      <div id="plan-now"></div>
+      <div class="row-btns" id="plan-acts" hidden>
+        <button class="btn" id="plan-edit"></button><button class="btn" id="plan-again">שימוש חוזר</button><button class="btn danger" id="plan-del">מחיקת הרשימה</button>
+      </div>`
+  });
+  const el = $('#plan');
+  const list = () => state.lists.get(id);
+  const line = x => {
+    const r = x.r && state.recipes.get(x.r), gone = x.r && !r && state.ready, busy = r && cookState(r.id);
+    const name = x.r ? (r ? r.title : x.title) : x.text;
+    const dup = r && r.source && titleCounts()[normalize(r.title)] > 1 ? ` <span class="src">${esc(r.source)}</span>` : '';
+    const label = `<span class="txt">${esc(name)}</span>${dup}${gone ? ' <span class="src">המתכון נמחק</span>' : ''}${busy ? ' <span class="busy">בהכנה</span>' : ''}`;
+    if (editing) return `<li data-line="${esc(x.id)}">${x.r ? `<span class="what">${label}</span>` : `<button class="what" data-text title="שינוי הטקסט">${label}</button>`}
+      <button class="mini" data-up aria-label="העברת ${esc(name)} למעלה">${ICON.up}</button><button class="mini" data-down aria-label="העברת ${esc(name)} למטה">${ICON.down}</button><button class="mini" data-off aria-label="הסרת ${esc(name)} מהרשימה">${ICON.x}</button></li>`;
+    return `<li data-line="${esc(x.id)}" class="${x.done ? 'done' : ''}"><button class="tick-btn" data-tick aria-pressed="${x.done}" aria-label="סימון ${esc(name)} כבוצע"><span class="tick">${ICON.check}</span></button>
+      ${r ? `<a class="what" href="#/r/${esc(r.id)}${busy ? '/cook' : ''}">${label}</a>` : `<button class="what" data-tick>${label}</button>`}</li>`;
+  };
+  redraw = () => {
+    if (!state.listsReady) { el.innerHTML = '<p class="muted">טוען…</p>'; return; }
+    const l = list();
+    $('#plan-add').hidden = !l || editing;
+    $('#plan-acts').hidden = !l;
+    if (!l) { el.innerHTML = '<p class="empty">הרשימה לא נמצאה.</p>'; $('#plan-now').innerHTML = ''; return; }
+    const open = editing ? l.items : l.items.filter(x => !x.done), done = editing ? [] : l.items.filter(x => x.done);
+    const focus = document.activeElement?.closest?.('[data-line]')?.dataset.line;
+    const which = ['data-tick', 'data-up', 'data-down'].find(a => document.activeElement?.hasAttribute(a));
+    el.innerHTML = `<h1 class="recipe-title">${esc(l.name)}</h1>
+      <p class="muted plan-info">${[dayName(l.date), progress(l)].filter(Boolean).join(' · ')}</p>
+      ${editing ? '<button class="btn small" data-rename>שינוי שם ותאריך</button>' : ''}
+      ${l.items.length ? `<ul class="plan">${open.map(line).join('')}${done.length ? `<li class="done-sep">בוצע</li>${done.map(line).join('')}` : ''}</ul>` : ''}`;
+    $('#plan-now').innerHTML = editing ? '' : cookingNowHtml(l);
+    $('#plan-edit').textContent = editing ? 'סיום עריכה' : 'עריכת הרשימה';
+    if (focus && which) $$('[data-line]', el).find(li => li.dataset.line === focus)?.querySelector(`[${which}]`)?.focus({ preventScroll: true });
+  };
+  redraw();
+
+  el.addEventListener('click', async e => {
+    const l = list();
+    if (!l) return;
+    if (e.target.closest('[data-rename]')) {
+      const v = await listDialog('שינוי שם ותאריך', l);
+      if (v) trySave(saveList(id, v));
+      return;
+    }
+    const x = l.items.find(i => i.id === e.target.closest('[data-line]')?.dataset.line);
+    if (!x) return;
+    if (e.target.closest('[data-tick]')) trySave(saveLine(id, x.id, { done: !x.done }));
+    if (e.target.closest('[data-up]')) trySave(moveLine(l, x.id, -1));
+    if (e.target.closest('[data-down]')) trySave(moveLine(l, x.id, 1));
+    if (e.target.closest('[data-off]')) trySave(saveLine(id, x.id, null));
+    if (e.target.closest('[data-text]')) {
+      const v = await promptBox('שינוי הטקסט', x.text);
+      if (typeof v === 'string' && v && v !== x.text) trySave(saveLine(id, x.id, { text: v }));
+    }
+  });
+  $('#free').addEventListener('submit', async e => {
+    e.preventDefault();
+    const input = $('#free input'), text = input.value.trim();
+    if (!text || !list()) return;
+    input.value = '';
+    if (!await trySave(addToList(list(), [{ text }])) && !input.value) input.value = text;
+  });
+  $('#plan-edit').onclick = () => { editing = !editing; redraw(); window.scrollTo(0, 0); };
+  $('#plan-again').onclick = async () => {
+    const l = list();
+    const copy = l.items.filter(x => !x.r || !state.ready || state.recipes.has(x.r)).map(x => (x.r ? { r: x.r, title: state.recipes.get(x.r)?.title || x.title } : { text: x.text }));
+    const made = await newList(copy, { name: l.name }, 'רשימה חדשה מאותם מתכונים');
+    if (made) { toast('הרשימה החדשה מוכנה'); go(`#/list/${made}`); }
+  };
+  $('#plan-del').onclick = async () => {
+    const l = list();
+    if (!await confirmBox('מחיקת רשימה', `למחוק את הרשימה "${l.name}"? המתכונים עצמם לא יימחקו.`, 'מחיקה', 'danger')) return;
+    if (!await confirmBox('האם את/ה בטוח/ה?', 'אי אפשר יהיה לשחזר את הרשימה.', 'כן, למחוק', 'danger')) return;
+    if (await trySave(deleteList(id))) { toast('הרשימה נמחקה'); go('#/lists'); }
+  };
+}
+
+// Choosing several recipes for a list.
+function renderPick(id) {
+  const chosenIds = new Set();
+  let q = '';
+  shell({
+    back: `#/list/${id}`,
+    title: 'הוספת מתכונים',
+    body: `<div class="search-box"><span class="search-icon">${ICON.search}</span>
+        <input id="pick-q" type="search" placeholder="שם, או רכיבים עם פסיקים" aria-label="חיפוש מתכון" autocomplete="off"></div>
+      <div id="pick"></div>
+      <div class="bottom-bar"><button class="btn primary big" id="pick-add"></button></div>`
+  });
+  const count = () => {
+    const n = chosenIds.size, b = $('#pick-add');
+    b.disabled = !n;
+    b.textContent = !n ? 'סמנו מתכונים להוספה' : n === 1 ? 'הוספת מתכון אחד לרשימה' : `הוספת ${n} מתכונים לרשימה`;
+  };
+  redraw = () => {
+    const l = state.lists.get(id), el = $('#pick');
+    if (!state.ready || !state.listsReady) { el.innerHTML = '<p class="muted">טוען…</p>'; count(); return; }
+    if (!l) { el.innerHTML = '<p class="empty">הרשימה לא נמצאה.</p>'; chosenIds.clear(); count(); return; }
+    const parts = parseQuery(state.glossary, q).parts, all = sortedRecipes();
+    const find = partial => all.filter(r => parts.every(p => partMatches(state.glossary, r, p, partial)));
+    let found = find(false);
+    if (!found.length) found = find(true);   // a word that is still being typed
+    const inList = new Set(l.items.map(x => x.r));
+    el.innerHTML = found.length ? `<ul class="names pick">${found.map(r => {
+      const has = inList.has(r.id), dup = titleCounts()[normalize(r.title)] > 1 && r.source;
+      return `<li><label><input type="checkbox" value="${esc(r.id)}" ${has || chosenIds.has(r.id) ? 'checked' : ''} ${has ? 'disabled' : ''}>${dot(r)}<span>${esc(r.title)}${dup ? ` <span class="src">${esc(r.source)}</span>` : ''}${has ? ' <span class="src">כבר ברשימה</span>' : ''}</span></label></li>`;
+    }).join('')}</ul>` : '<p class="empty muted">לא נמצאו מתכונים.</p>';
+    count();
+  };
+  redraw();
+  $('#pick-q').addEventListener('input', e => { q = e.target.value; redraw(); });
+  $('#pick').addEventListener('change', e => { if (e.target.checked) chosenIds.add(e.target.value); else chosenIds.delete(e.target.value); count(); });
+  async function save() {
+    const l = state.lists.get(id), entries = [...chosenIds].map(x => state.recipes.get(x)).filter(Boolean).map(asEntry);
+    if (!l) return true;
+    if (!await trySave(addToList(l, entries))) return false;
+    chosenIds.clear();
+    return true;
+  }
+  view = { dirty: () => chosenIds.size > 0, save };
+  $('#pick-add').onclick = async () => {
+    $('#pick-add').disabled = true;
+    if (await save()) go(`#/list/${id}`); else count();
+  };
+}
+
+// From an open recipe: which list to add it to.
+function chooseList(r) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-wrap';
+  wrap.innerHTML = `<div class="modal preview" role="dialog" aria-modal="true"><h2>לאיזו רשימה להוסיף?</h2>
+    <ul class="menu">${sortedLists().map(l => { const has = l.items.some(x => x.r === r.id); return `<li><button data-id="${esc(l.id)}" ${has ? 'disabled' : ''}>${esc(l.name)}<span class="miss">${has ? 'כבר ברשימה' : esc(dayName(l.date))}</span></button></li>`; }).join('')}</ul>
+    <div class="modal-actions"><button class="btn primary" data-new>רשימה חדשה</button><button class="btn" data-no>ביטול</button></div></div>`;
+  document.body.appendChild(wrap);
+  const close = () => { wrap.remove(); window.removeEventListener('hashchange', close); };
+  window.addEventListener('hashchange', close);
+  wrap.addEventListener('click', async e => {
+    const b = e.target.closest('[data-id]');
+    if (e.target === wrap || e.target.closest('[data-no]')) close();
+    else if (e.target.closest('[data-new]')) {
+      close();
+      const id = await newList([asEntry(r)]);
+      if (id) { setLastList(id); toast('המתכון נוסף לרשימה החדשה'); }
+    } else if (b) {
+      const l = state.lists.get(b.dataset.id);
+      close();
+      if (l && await trySave(addToList(l, [asEntry(r)]))) { setLastList(l.id); toast(`המתכון נוסף לרשימה "${l.name}"`); }
+    }
+  });
 }
 
 // ---------- recipe: edit / new ----------
@@ -1672,6 +1980,7 @@ const HELP = [
   ['דפדוף, הכנה ועריכה', `<ul>
     <li>לחיצה על שם מתכון פותחת אותו לקריאה.</li>
     <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא יורד לסוף הרשימה. לחיצה נוספת מבטלת את הסימון. "החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
+    <li><b>כמה מתכונים במקביל:</b> אפשר לעבור באמצע הכנה למתכון אחר, לרשימה או לכל מסך. הסימונים והמקום בדף נשמרים לכל מתכון בנפרד, במכשיר הזה, עד שלוחצים "סיום הכנה". הכפתור "המשך הכנה" מחזיר בדיוק לאותו מקום.</li>
     <li><b>עריכה</b> מאפשרת לשנות כל חלק במתכון. השינויים נשמרים רק בלחיצה על "שמירה".</li>
     <li>בעריכה אפשר למלא גם זמני הכנה, רמת קושי (כמה קל להצליח), רמת מאמץ (כמה צריך להשקיע), איך מגישים, ו"צריך עוד" (כלים וציוד). כל אלה לא חובה, ומה שריק לא מוצג.</li>
     <li>אפשר לשמור כמה קישורים, כל אחד עם שם, למשל "מתכון" ו"סרטון".</li></ul>`],
@@ -1680,6 +1989,13 @@ const HELP = [
     <li><span class="dot fix"></span><b>כתום:</b> מצריך שיפור. מופיע לבד כשכותבים "הערות לפעם הבאה" במסך העריכה, למשל "יותר מדי מתוק". ההערה מוצגת בראש המתכון, גם במצב הכנה.</li>
     <li><span class="dot none"></span><b>אפור:</b> עוד לא הוגדר.</li></ul>
     <p>כשהשיפור הצליח, מסמנים "מוכר ומוצלח" וההערה נמחקת. כדי לסמן הרבה מתכונים ברצף: הגדרות ← סימון מתכונים מוכרים ומוצלחים. שם לחיצה על העיגול מסמנת, לחיצה על השם משנה אותו, והעין מציגה את המתכון ומאפשרת למחוק אותו. אפשר גם לסנן לפי העיגולים, ברשימה "מה כבר ניסיתי". הסימון אישי ולא עובר בשיתוף.</p>`],
+  ['רשימות הכנה', `<p>מתכננים אירוע? מרכזים ברשימה את כל מה שרוצים להכין, ומסמנים V על מה שכבר בוצע.</p><ul>
+    <li><b>יצירה:</b> "רשימות הכנה" במסך הפתיחה, ואז "רשימה חדשה". נותנים שם, ואם רוצים גם תאריך.</li>
+    <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להוסיף שורה חופשית, או ללחוץ "הוספה לרשימה" בתוך מתכון.</li>
+    <li><b>סימון:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
+    <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
+    <li><b>עריכת הרשימה:</b> שינוי סדר, הסרה, שינוי שם ותאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
+    <p>הרשימות אישיות, ומופיעות בטלפון ובמחשב.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
     <p>הטיימר מופיע בתחתית המסך, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
   ['הוספת מתכון', `<p>לוחצים על ה־<b>+</b> במסך הפתיחה ובוחרים:</p><ul>
@@ -1699,7 +2015,7 @@ const HELP = [
     <li><b>ייצוא לקובץ:</b> באותו מסך, כל המתכונים בקובץ טקסט אחד שאפשר לקרוא, להדפיס ולשלוח.</li></ul>`],
   ['עותק במכשיר', `<p>אפשר לבחור בהגדרות, בכל מכשיר בנפרד, אם לשמור בו עותק של המתכונים. עם עותק הם נפתחים גם בלי אינטרנט, אבל מי שמשתמש במכשיר עלול להצליח לראות אותם, גם אחרי יציאה מהחשבון. במחשב משותף מומלץ לא לשמור. בכל מקרה המתכונים שמורים בחשבון שלך.</p>`],
   ['הגדרות', `<p>בגלגל השיניים: השם שלכם, מצב תצוגה (בהיר, כהה או לפי המכשיר), הצבע המרכזי, שיתוף כל המתכונים, גיבוי, סל המחזור, עותק במכשיר וניהול קטגוריות. מנהלים יכולים גם להוסיף משתמשים ולשלוח להם הזמנה במייל.</p>`],
-  ['ניווט', `<p>החץ בראש המסך חוזר צעד אחד אחורה, ושומר על החיפוש והסינון. אייקון הבית חוזר למסך הפתיחה נקי, בלי חיפוש ובלי סינון. סימן השאלה פותח את העזרה הזו.</p>`]
+  ['ניווט', `<p>החץ בראש המסך חוזר צעד אחד אחורה, ושומר על החיפוש והסינון. אייקון הבית חוזר למסך הפתיחה נקי, בלי חיפוש ובלי סינון. אייקון הרשימה פותח את רשימת ההכנה האחרונה. סימן השאלה פותח את העזרה הזו.</p>`]
 ];
 
 function renderHelp() {
@@ -1910,20 +2226,22 @@ function renderBackup() {
     if (!f) return;
     try {
       const { missing, different, ...lists } = await openBackup(f.dataset.file);
-      if (!missing.length && !different.length) return toast('כל המתכונים שבגיבוי כבר נמצאים אצלך, בלי הבדלים.', 3500);
+      const plans = Object.keys(lists.lists).length;
+      if (!missing.length && !different.length && !plans) return toast('כל המתכונים שבגיבוי כבר נמצאים אצלך, בלי הבדלים.', 3500);
       const buttons = [];
       if (missing.length) buttons.push({ label: `החזרת החסרים (${missing.length})`, value: 'missing', kind: 'primary' });
-      if (different.length) buttons.push({ label: missing.length ? 'החזרת הכול' : `החזרת הגרסה הקודמת (${different.length})`, value: 'all', kind: 'danger' });
+      else if (plans) buttons.push({ label: `החזרת רשימות ההכנה (${plans})`, value: 'missing', kind: 'primary' });
+      if (different.length) buttons.push({ label: missing.length || plans ? 'החזרת הכול' : `החזרת הגרסה הקודמת (${different.length})`, value: 'all', kind: 'danger' });
       buttons.push({ label: 'ביטול', value: null });
       const v = await modal({
         title: 'שחזור מגיבוי',
-        text: `חסרים אצלך ${missing.length} מתכונים, ו־${different.length} השתנו מאז הגיבוי.${different.length ? ' החזרה של מתכון שהשתנה תחליף את הגרסה הנוכחית שלו.' : ''}`,
+        text: `חסרים אצלך ${missing.length} מתכונים, ו־${different.length} השתנו מאז הגיבוי.${different.length ? ' החזרה של מתכון שהשתנה תחליף את הגרסה הנוכחית שלו.' : ''}${plans ? ` יוחזרו גם רשימות הכנה שחסרות אצלך: ${plans}.` : ''}`,
         buttons
       });
       if (!v) return;
       const list = v === 'missing' ? missing : [...missing, ...different];
       await restoreRecipes(list, lists);
-      toast(`${list.length} מתכונים שוחזרו`, 3500);
+      toast(list.length ? `${list.length} מתכונים שוחזרו` : 'רשימות ההכנה שוחזרו', 3500);
     } catch (err) { driveError(err); }
   };
 }
@@ -1944,6 +2262,7 @@ onChange(what => {
       if (state.recipes.has(id)) renderRecipe(id);
     }
   }
+  if (redraw && ['recipes', 'lists', 'settings'].includes(what)) redraw();
   if (what === 'allowed' && location.hash === '#/users') renderUsers();
   if (what === 'inbox') {
     if (location.hash === '#/inbox') renderInbox();
