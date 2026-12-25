@@ -467,13 +467,6 @@ details summary { cursor: pointer; font-weight: 600; }
 .plan > ul > li:not(:has(.tick-btn)) .line-note { padding-inline-start: 14px; }
 
 /* ---------- 1.8.7 ---------- */
-.timer-tag {
-  position: relative; pointer-events: auto; height: 22px; padding: 0 10px; border: 0; border-radius: 11px;
-  background: var(--text); color: var(--bg); font-size: 13px; line-height: 22px; font-weight: 700;
-  font-variant-numeric: tabular-nums; box-shadow: 0 2px 6px rgba(0, 0, 0, .25);
-}
-.timer-tag::after { content: ""; position: absolute; inset: -11px -14px; }   /* easier to touch than it looks */
-.timers { bottom: calc(env(safe-area-inset-bottom) + 73px); }
 .part-head { display: flex; align-items: baseline; gap: 12px; }
 .done-count { position: relative; border: 0; background: none; padding: 0; color: var(--ok); font-size: 14px; font-weight: 700; white-space: nowrap; }
 .done-count::after { content: ""; position: absolute; inset: -12px -10px; }
@@ -481,3 +474,21 @@ details summary { cursor: pointer; font-weight: 600; }
 .cook .show-done li.done { display: flex; }
 .cook .done-sep .btn { order: 1; font-size: 14px; }
 .cook li.leaving { transition: opacity .4s; opacity: .45; }
+
+/* ---------- 1.8.8 ---------- */
+.top-title:empty { display: none; }
+.timer-slot:not(:empty) { flex: none; margin-inline: auto; }
+.timer-slot:not(:empty) + .top-actions { margin-inline-start: 0; }
+.timer-tag {
+  display: grid; place-content: center; justify-items: center; height: 34px; padding: 0 6px; border: 0; border-radius: 9px;
+  background: var(--accent-soft); color: var(--accent); font-size: 14px; line-height: 1.15; font-weight: 800; font-variant-numeric: tabular-nums;
+}
+.timer-tag small { font-size: 11px; }
+.timer-tag.paused { opacity: .55; }
+.timer-tag[aria-expanded=true] { background: var(--accent); color: var(--accent-text); }
+.timers { top: calc(env(safe-area-inset-top) + 64px); bottom: auto; }
+@media (max-width: 440px) { .top:has(.timer-tag) .icon-btn { min-width: min(42px, 9.5vw); } }
+.bottom-bar { padding: 5px 16px calc(env(safe-area-inset-bottom) + 5px); }
+.bottom-bar .btn.big { min-height: 36px; padding-block: 3px; font-size: 1rem; }
+.content { padding-bottom: 90px; }
+.toast { bottom: calc(env(safe-area-inset-bottom) + 90px); }

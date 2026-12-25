@@ -410,7 +410,8 @@ function tick() {
   drawTimers();
   if (!timers.length) { clearInterval(tickHandle); tickHandle = null; }
 }
-// One small tag with the timer that ends first; a touch opens them all. A timer that ended is always in full.
+// A small tag among the icons at the top, with the timer that ends first; a touch opens them all.
+// A timer that ended is always in full.
 let timersOpen = false, timersDrawn = '';
 function drawTimers() {
   const live = timers.filter(t => !t.done).sort((a, b) => a.paused - b.paused || a.left - b.left);
@@ -426,13 +427,15 @@ function drawTimers() {
       <span class="t-label">${esc(t.label || '')}</span>
       ${t.done ? '' : `<button class="mini" data-pause aria-label="${t.paused ? 'המשך' : 'השהיה'}">${t.paused ? '▶' : '❚❚'}</button>`}
       <button class="mini" data-stop aria-label="עצירה">${ICON.x}</button>
-    </div>`).join('') + (live.length ? `<button class="timer-tag" data-timers aria-expanded="${timersOpen}"><span dir="ltr"></span></button>` : '');
+    </div>`).join('');
+    const slot = $('.timer-slot');
+    if (slot) slot.innerHTML = live.length ? `<button class="timer-tag" data-timers aria-expanded="${timersOpen}" aria-label="הצגת הטיימרים"><span dir="ltr"></span>${live.length > 1 ? `<small dir="ltr">+${live.length - 1}</small>` : ''}</button>` : '';
   }
   full.forEach(t => { $(`[data-t="${t.id}"] .t-time`, timersEl).textContent = t.done ? '0:00' : fmt(t.left); });
-  if (live.length) $('.timer-tag span', timersEl).textContent = `${live[0].paused ? '❚❚' : '⏱'} ${fmt(live[0].left)}${live.length > 1 ? ` (+${live.length - 1})` : ''} ${timersOpen ? '▾' : '▴'}`;
+  const tag = $('.timer-tag span');
+  if (tag && live.length) { tag.textContent = fmt(live[0].left); tag.parentElement.classList.toggle('paused', !!live[0].paused); }
 }
 timersEl.addEventListener('click', e => {
-  if (e.target.closest('[data-timers]')) { timersOpen = !timersOpen; drawTimers(); return; }
   const el = e.target.closest('[data-t]');
   if (!el) return;
   const i = timers.findIndex(t => String(t.id) === el.dataset.t);
@@ -445,6 +448,13 @@ timersEl.addEventListener('click', e => {
   keepTimers();
   drawTimers();
 });
+// The tag opens and closes the timers; a touch anywhere else closes them.
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-timers]')) timersOpen = !timersOpen;
+  else if (!timersOpen || e.target.closest('.timers')) return;
+  else { timersOpen = false; if (e.target.closest('.content')) { e.stopPropagation(); e.preventDefault(); } }   // only closes, marks nothing
+  drawTimers();
+}, true);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && timers.length) tick(); });
 
 function beep() {
@@ -567,10 +577,13 @@ function shell({ title = 'Matkon', back = null, actions = '', body = '', fab = f
         ${location.hash.startsWith('#/help') ? '' : `<button class="icon-btn" data-go="#/help" aria-label="עזרה">${ICON.help}</button>`}
       </div>` : '<span class="logo">Matkon</span>'}
       <h1 class="top-title">${back ? esc(title) : ''}</h1>
+      <span class="timer-slot"></span>
       <div class="top-actions">${actions}</div>
     </header>
     <main class="content">${body}</main>
     ${fab ? `<button class="fab" data-go="#/add" aria-label="הוספת מתכון">${ICON.plus}</button>` : ''}`;
+  timersDrawn = '';
+  drawTimers();
 }
 
 appEl.addEventListener('click', e => {
@@ -2126,7 +2139,7 @@ const HELP = [
     <li><b>שינויים ברשימה עצמה,</b> במצב עריכה: לחיצה על שם הרשימה משנה את השם ואת התאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>
     <p>הרשימות אישיות, ומופיעות בטלפון ובמחשב.</p>`],
   ['טיימר', `<p>במצב הכנה, זמנים שכתובים באופן ההכנה (למשל "⏱ 40 דקות" או "⏱ חצי שעה") מסומנים, ולחיצה עליהם מפעילה טיימר. כשכתוב טווח ("25-35 דקות") בוחרים כמה זמן. אפשר גם להפעיל טיימר בכל זמן שרוצים, עם כפתור השעון בראש המסך.</p>
-    <p>בתחתית המסך מופיעה תגית קטנה עם הזמן שנשאר. כשיש כמה טיימרים, היא מראה את זה שיסתיים ראשון ואת מספר האחרים, למשל (+2). לחיצה עליה מציגה את כולם, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
+    <p>בראש המסך, ליד האייקונים, מופיעה תגית קטנה עם הזמן שנשאר. כשיש כמה טיימרים, היא מראה את זה שיסתיים ראשון ואת מספר האחרים, למשל +2. לחיצה עליה מציגה את כולם, ואפשר לעצור אותו זמנית (❚❚) או לבטל אותו (✕). כשהזמן עובר נשמע צלצול והטלפון רוטט. באפליקציה בטלפון הטיימר מצלצל גם כשהיא סגורה. במחשב צריך להשאיר את הדף פתוח. באפליקציה בטלפון בוחרים צליל ורטט בהגדרות ← צלצול הטיימר.</p>`],
   ['הוספת מתכון', `<p>לוחצים על ה־<b>+</b> במסך הפתיחה ובוחרים:</p><ul>
     <li><b>הדבקת טקסט:</b> מעתיקים מתכון ומדביקים. האפליקציה מפרידה לבד בין השם, הרכיבים ואופן ההכנה. מה שהיא לא בטוחה לגביו מסומן בצהוב, והכפתור ⇄ מעביר שורה בין רכיבים לאופן הכנה. פורמט מומלץ: שם בשורה הראשונה, אחריו הרכיבים, שורה ריקה, ואופן ההכנה. גם שורות כמו "צריך עוד: קערה, מיקסר", "רמת קושי: קל" ו"זמן הכנה כולל: שעה" מזוהות לבד.</li>
     <li><b>הכתבה קולית:</b> לוחצים על המיקרופון ומקריאים. אומרים "שורה חדשה" כדי לרדת שורה, ו"שורה ריקה" בין הרכיבים לאופן ההכנה.</li>
