@@ -1268,7 +1268,8 @@ function renderList(id) {
     body: `<div id="plan"></div>
       <div id="plan-add" hidden>
         <button class="btn primary" data-go="#/list/${esc(id)}/add">הוספת מתכונים</button>
-        <form class="name-row" id="free"><input class="field" placeholder="למשל: לחתוך ירקות" aria-label="שורה חופשית" autocomplete="off" enterkeyhint="done"><button class="btn">הוספה</button></form>
+        <form class="name-row" id="free"><input class="field" placeholder="שם מתכון או שורה חופשית" aria-label="שם מתכון או שורה חופשית" autocomplete="off" enterkeyhint="done"><button class="btn">הוספה</button></form>
+        <div id="suggest"></div>
       </div>
       <div id="plan-now"></div>
       <div class="row-btns" id="plan-acts" hidden>
@@ -1325,11 +1326,37 @@ function renderList(id) {
       if (typeof v === 'string' && v && v !== x.text) trySave(saveLine(id, x.id, { text: v }));
     }
   });
+  // While typing, the recipes that fit are offered below; "הוספה" adds the words as they are.
+  const SUGGEST = 8;
+  const suggest = () => {
+    const l = list(), q = $('#free input').value.trim(), out = $('#suggest');
+    if (!l || !q || !state.ready) { out.innerHTML = ''; return; }
+    const parts = parseQuery(state.glossary, q).parts, all = sortedRecipes();
+    const words = normalize(q).split(' ');
+    const inName = r => { const t = normalize(r.title); return words.every(w => t.includes(w)); };
+    // First by the name, then by the ingredients.
+    const found = all.filter(r => inName(r) || (parts.length && parts.every(p => partMatches(state.glossary, r, p, false)))).sort((a, b) => inName(b) - inName(a));
+    const inList = new Set(l.items.map(x => x.r));
+    out.innerHTML = found.length ? `<h2 class="section-title">מתכונים מתאימים - לחיצה מוסיפה לרשימה</h2><ul class="menu">${found.slice(0, SUGGEST).map(r => {
+      const has = inList.has(r.id), dup = titleCounts()[normalize(r.title)] > 1 && r.source;
+      return `<li><button type="button" data-suggest="${esc(r.id)}" ${has ? 'disabled' : ''}>${dot(r)}${esc(r.title)}${dup ? ` <span class="src">${esc(r.source)}</span>` : ''}${has ? ' <span class="src">כבר ברשימה</span>' : ''}</button></li>`;
+    }).join('')}</ul>${found.length > SUGGEST ? `<p class="muted small">ועוד <bdi>${found.length - SUGGEST}</bdi>. כדאי להמשיך להקליד, או ללחוץ "הוספת מתכונים".</p>` : ''}` : '';
+  };
+  $('#free input').addEventListener('input', suggest);
+  $('#suggest').addEventListener('click', async e => {
+    const r = state.recipes.get(e.target.closest('[data-suggest]')?.dataset.suggest), l = list(), input = $('#free input');
+    if (!r || !l || l.items.some(x => x.r === r.id)) return;
+    input.value = '';
+    suggest();
+    input.focus();
+    if (await trySave(addToList(l, [asEntry(r)]))) toast(`"${r.title}" נוסף לרשימה`);
+  });
   $('#free').addEventListener('submit', async e => {
     e.preventDefault();
     const input = $('#free input'), text = input.value.trim();
     if (!text || !list()) return;
     input.value = '';
+    suggest();
     if (!await trySave(addToList(list(), [{ text }])) && !input.value) input.value = text;
   });
   $('#plan-edit').onclick = () => { editing = !editing; redraw(); window.scrollTo(0, 0); };
@@ -2020,7 +2047,7 @@ const HELP = [
     <p>כשהשיפור הצליח, מסמנים "מוכר ומוצלח" וההערה נמחקת. כדי לסמן הרבה מתכונים ברצף: הגדרות ← סימון מתכונים מוכרים ומוצלחים. שם לחיצה על העיגול מסמנת, לחיצה על השם משנה אותו, והעין מציגה את המתכון ומאפשרת למחוק אותו. אפשר גם לסנן לפי העיגולים, ברשימה "מה כבר ניסיתי". הסימון אישי ולא עובר בשיתוף.</p>`],
   ['רשימות הכנה', `<p>מתכננים אירוע? מרכזים ברשימה את כל מה שרוצים להכין, ומסמנים V על מה שכבר בוצע.</p><ul>
     <li><b>יצירה:</b> "רשימות הכנה" במסך הפתיחה, ואז "רשימה חדשה". נותנים שם, ואם רוצים גם תאריך.</li>
-    <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להוסיף שורה חופשית, או ללחוץ "הוספה לרשימה" בתוך מתכון. במסך הפתיחה ובתוצאות החיפוש, ה־+ שליד כל מתכון מוסיף אותו לרשימה.</li>
+    <li><b>הוספה:</b> בתוך הרשימה, "הוספת מתכונים" מאפשר לסמן כמה יחד. אפשר גם להקליד בתיבה: המתכונים המתאימים מופיעים מתחתיה, ולחיצה מוסיפה אותם. הכפתור "הוספה" מוסיף את מה שהוקלד כשורה חופשית. אפשר גם ללחוץ "הוספה לרשימה" בתוך מתכון. במסך הפתיחה ובתוצאות החיפוש, ה־+ שליד כל מתכון מוסיף אותו לרשימה.</li>
     <li><b>סימון:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
     <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
     <li><b>עריכת הרשימה:</b> שינוי סדר, הסרה, שינוי שם ותאריך. "שימוש חוזר" יוצר רשימה חדשה מאותם מתכונים, בלי הסימונים.</li></ul>

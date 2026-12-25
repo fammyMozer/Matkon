@@ -438,3 +438,9 @@ details summary { cursor: pointer; font-weight: 600; }
 .with-add button { flex: none; width: 50px; display: grid; place-items: center; border: 0; background: none; color: var(--muted); }
 .with-add button:active { background: var(--accent-soft); }
 .with-add button svg { width: 20px; height: 20px; }
+
+/* ---------- 1.8.3 ---------- */
+#suggest:empty { display: none; }
+#suggest .section-title { margin-top: 2px; }
+#suggest .menu { margin-bottom: 6px; }
+#suggest .src { color: var(--muted); font-size: .82em; font-weight: 400; }
