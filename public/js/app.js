@@ -902,9 +902,10 @@ function titleCounts() {
   }
   return titleCountCache;
 }
+const endCookBtn = r => `<button data-end-cook="${esc(r.id)}" aria-label="${esc(r.title)}: סיום הכנה" title="סיום הכנה">${ICON.check}</button>`;
 function nameItem(r, note = '') {
   const dup = titleCounts()[normalize(r.title)] > 1;
-  return `<li class="with-add"><a href="#/r/${esc(r.id)}">${dot(r)}${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a><button data-add="${esc(r.id)}" aria-label="הוספת ${esc(r.title)} לרשימת הכנה" title="הוספה לרשימת הכנה">${ICON.plus}</button></li>`;
+  return `<li class="with-add"><a href="#/r/${esc(r.id)}">${dot(r)}${esc(r.title)}${dup && r.source ? ` <span class="src">${esc(r.source)}</span>` : ''}${note ? `<span class="miss">${esc(note)}</span>` : ''}</a>${cookState(r.id) ? endCookBtn(r) : ''}<button data-add="${esc(r.id)}" aria-label="הוספת ${esc(r.title)} לרשימת הכנה" title="הוספה לרשימת הכנה">${ICON.plus}</button></li>`;
 }
 
 // ---------- going over many recipes: mark, rename, look, delete ----------
@@ -1311,7 +1312,7 @@ async function newList(entries = [], start = {}, title = 'רשימה חדשה') 
 // Recipes in the middle of cooking that are not in this list, so there is always a way back to them.
 function cookingNowHtml(l = null) {
   const list = cookingNow().filter(r => !l || !l.items.some(x => x.r === r.id));
-  return list.length ? `<h2 class="section-title">בהכנה עכשיו</h2><ul class="names">${list.map(r => `<li class="with-add"><a href="#/r/${esc(r.id)}/cook">${dot(r)}${esc(r.title)}</a><button data-end-cook="${esc(r.id)}" aria-label="${esc(r.title)}: סיום הכנה" title="סיום הכנה">${ICON.check}</button></li>`).join('')}</ul>` : '';
+  return list.length ? `<h2 class="section-title">בהכנה עכשיו</h2><ul class="names">${list.map(r => `<li class="with-add"><a href="#/r/${esc(r.id)}/cook">${dot(r)}${esc(r.title)}</a>${endCookBtn(r)}</li>`).join('')}</ul>` : '';
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-end-cook]');
@@ -2173,7 +2174,7 @@ const HELP = [
     <li><b>יצירה:</b> "רשימות הכנה" במסך הפתיחה, ואז "רשימה חדשה". נותנים שם, ואם רוצים גם תאריך.</li>
     <li><b>שני מצבים:</b> "הכנה" לעבודה ו"עריכה" לבניית הרשימה. עוברים ביניהם במתג שלמעלה.</li>
     <li><b>במצב הכנה:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. החץ חזרה, גם מתוך ההכנה של המתכון, מחזיר לרשימה, ואפשר לעבור למתכון אחר. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום. סימון V, וגם מחיקה מהרשימה, מסיימים את ההכנה שלו.</li>
-    <li><b>בהכנה עכשיו:</b> מתכונים שבאמצע הכנה ואינם ברשימה. ה־V שלידם מסיים את ההכנה.</li>
+    <li><b>בהכנה עכשיו:</b> מתכונים שבאמצע הכנה ואינם ברשימה. ה־V שלידם מסיים את ההכנה. אותו V מופיע ליד מתכון שבאמצע הכנה גם במסך הפתיחה ובתוצאות החיפוש, לצד ה־+.</li>
     <li><b>במצב עריכה:</b> "הוספת מתכונים" מאפשר לסמן כמה יחד, ואפשר גם להקליד בתיבה ולבחור מהמתכונים שמופיעים מתחתיה. הכפתור "הוספה" מוסיף את מה שהוקלד כשורה חופשית. גוררים את הידית ⠿ כדי לסדר, ולוחצים על שם כדי להוסיף הערה (למשל "להכין בערב") או למחוק.</li>
     <li><b>מחוץ לרשימה:</b> ה־+ שליד כל מתכון במסך הפתיחה ובתוצאות החיפוש, והכפתור "הוספה לרשימה" בתוך מתכון.</li>
     <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
@@ -2449,6 +2450,7 @@ onChange(what => {
       if (state.recipes.has(id)) renderRecipe(id);
     }
   }
+  if (what === 'cooking' && /^(#\/?)?$/.test(location.hash)) drawHomeList();
   if (what === 'cooking') { const b = $('[data-start-cook]'); if (b) b.textContent = cookLabel(b.dataset.startCook); }
   if (redraw && ['recipes', 'lists', 'settings', 'cooking'].includes(what)) redraw();
   if (what === 'allowed' && location.hash === '#/users') renderUsers();
