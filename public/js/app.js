@@ -10,7 +10,8 @@ import {
   deviceCopy, setDeviceCopy, TRASH_DAYS, watchTrash, restoreFromTrash, deleteForever,
   backupDue, backupNow, driveBackups, openBackup, restoreRecipes,
   groupOf, categoriesIn, knownTools, saveProduct, setGood,
-  sortedLists, createList, saveList, deleteList, addToList, saveLine, orderLines
+  sortedLists, createList, saveList, deleteList, addToList, saveLine, orderLines,
+  cookState, cookingNow, saveCooking, endCooking
 } from './store.js';
 import { esc, ingredientHtml, normalize, parseRecipes, fixQuantity, sortHe, stepHtml, safeLink, linksOf, linkLine, recipesToText, DETAILS, detailLines, splitTools } from './text.js';
 import { parseQuery, partMatches, splitNames, DEFAULT_PRODUCTS } from './products.js';
@@ -1059,7 +1060,7 @@ function renderRecipe(id) {
     actions: `<button class="icon-btn" id="share" aria-label="שיתוף המתכון">${ICON.share}</button>`,
     body: `<article class="recipe">${recipeBody(r)}</article>
       <div class="bottom-bar">
-        <button class="btn primary big" data-go="#/r/${esc(id)}/cook">${cookState(id) ? 'המשך הכנה' : 'התחל הכנה'}</button>
+        <button class="btn primary big" data-go="#/r/${esc(id)}/cook" data-start-cook="${esc(id)}">${cookLabel(id)}</button>
         <button class="btn big" data-go="#/r/${esc(id)}/edit">עריכה</button>
       </div>`
   });
@@ -1068,39 +1069,48 @@ function renderRecipe(id) {
   $('[data-to-list]').onclick = () => chooseList(r);
 }
 
-function waitFor(id, again) {
+function waitFor(id, again, also = () => true) {
   shell({ back: '#/', body: '<p class="muted">טוען…</p>' });
-  const missing = () => { if (state.ready) $('.content').innerHTML = '<p class="empty">המתכון לא נמצא.</p>'; };
+  const missing = () => { if (state.ready && !state.recipes.has(id)) $('.content').innerHTML = '<p class="empty">המתכון לא נמצא.</p>'; };
   missing();
   const off = onChange(() => {
     if (!location.hash.includes(id)) return off();
-    if (state.recipes.has(id)) { off(); again(); } else missing();
+    if (state.recipes.has(id) && also()) { off(); again(); } else missing();
   });
 }
 
 // ---------- recipe: cooking mode ----------
 
 const COOK_MIN = 16, COOK_MAX = 44;
-// Where the cooking stands, for each recipe by itself: what is marked and the place on the screen.
-// It stays on this device until "סיום הכנה", also when moving to other recipes or closing the app.
-let cookMem = null;
-function cookAll() {
-  if (cookMem) return cookMem;   // only when the browser does not allow saving
-  try { return JSON.parse(localStorage.getItem('cooking') || '{}') || {}; } catch { return {}; }
+// What is marked in each recipe is kept in the account, until "סיום הכנה" or until the recipe is marked
+// as done in a list. Only the place on the screen stays on this device, because screens differ in size.
+function cookPlaces() { try { return JSON.parse(localStorage.getItem('cookPlace') || '{}') || {}; } catch { return {}; } }
+function keepPlace(id, y) {
+  const all = cookPlaces();
+  if (y) all[id] = y; else delete all[id];
+  try { localStorage.setItem('cookPlace', JSON.stringify(all)); } catch { /* ignore */ }
 }
-const cookState = id => cookAll()[id] || null;
-function keepCook(id, value) {   // null: finished
-  const all = cookAll();
-  if (value) all[id] = value; else delete all[id];
-  try { localStorage.setItem('cooking', JSON.stringify(all)); } catch { cookMem = all; }
+// Before 1.9.0 the marks were kept on each device. They move to the account once. A recipe that was only
+// opened, with nothing marked, or that is already marked as done in a list, is not in the middle of cooking.
+function moveOldCooking() {
+  if (!state.ready || state.loadError || !state.listsReady || !state.cookingReady) return;
+  let old;
+  try { old = JSON.parse(localStorage.getItem('cooking') || 'null'); localStorage.removeItem('cooking'); } catch { return; }
+  if (!old) return;
+  const finished = new Set([...state.lists.values()].flatMap(l => l.items.filter(x => x.done).map(x => x.r)));
+  Object.entries(old).forEach(([id, c]) => {
+    if (!c || !Object.keys(c.done || {}).length || !state.recipes.has(id) || finished.has(id) || state.cooking.get(id) === null) return;
+    keepPlace(id, c.y);
+    trySave(saveCooking(id, { ...c.done, ...cookState(id)?.done }));
+  });
 }
-const cookingNow = () => Object.entries(cookAll()).sort((a, b) => b[1].at - a[1].at).map(([id]) => state.recipes.get(id)).filter(Boolean);
 
+const cookLabel = id => (cookState(id) ? 'המשך הכנה' : 'התחל הכנה');
 function cookSize() { const v = +localStorage.getItem('cookSize'); return v >= COOK_MIN && v <= COOK_MAX ? v : 24; }
 
 function renderCook(id) {
   const r = state.recipes.get(id);
-  if (!r) return waitFor(id, () => renderCook(id));
+  if (!r || !state.cookingReady) return waitFor(id, () => renderCook(id), () => state.cookingReady);
   const back = cookFrom.get(id) || cameFrom.get(id) || `#/r/${id}`;   // a recipe of a list goes back to the list
   shell({
     back,
@@ -1120,7 +1130,7 @@ function renderCook(id) {
   $('#smaller').onclick = () => setSize(Math.max(COOK_MIN, cookSize() - 2));
   $('#bigger').onclick = () => setSize(Math.min(COOK_MAX, cookSize() + 2));
   keepAwake(true);
-  $('#end-cook').onclick = () => { keepCook(id, null); go(back); };
+  $('#end-cook').onclick = () => { leave(); trySave(endCooking(id)); go(back); };
 
   $('#add-timer').onclick = async () => {
     const v = await modal({ title: 'טיימר', input: { type: 'number', placeholder: 'כמה דקות?' }, buttons: [{ label: 'הפעלה', value: true, kind: 'primary' }, { label: 'ביטול', value: null }] });
@@ -1183,27 +1193,46 @@ function renderCook(id) {
 
   // The words are kept with every mark, so it stays on its own line also after an edit.
   const words = k => { const [s, i] = k.slice(1).split('-'); return r.sections[s][k[0] === 'i' ? 'ingredients' : 'steps'][i]; };
-  const saved = cookState(id) || { done: {}, y: 0 };
-  const keep = patch => keepCook(id, { ...(cookState(id) || saved), ...patch });
-  const keepMarks = () => keep({ done: Object.fromEntries($$('li.done', art).map(li => [li.dataset.k, words(li.dataset.k)])), at: Date.now() });
   const lines = $$('li[data-k]', art);
-  Object.entries(saved.done).forEach(([k, text]) => {
-    const same = li => !li.classList.contains('done') && li.dataset.k[0] === k[0] && words(li.dataset.k) === text;
-    (lines.find(li => li.dataset.k === k && same(li)) || lines.find(same))?.classList.add('done');
-  });
-  $$('[data-list]', art).forEach(arrange);
-  keepMarks();
-  window.scrollTo(0, saved.y);
+  const keepMarks = () => trySave(saveCooking(id, Object.fromEntries($$('li.done', art).map(li => [li.dataset.k, words(li.dataset.k)]))));
+  // Shows what is marked, also when it was marked just now on another device.
+  function showMarks(done) {
+    const on = new Set();
+    Object.entries(done).forEach(([k, text]) => {
+      const same = li => !on.has(li) && li.dataset.k[0] === k[0] && words(li.dataset.k) === text;
+      const li = lines.find(x => x.dataset.k === k && same(x)) || lines.find(same);
+      if (li) on.add(li);
+    });
+    const changed = lines.filter(li => li.classList.contains('done') !== on.has(li));
+    changed.forEach(li => { li.classList.toggle('done', on.has(li)); li.classList.remove('leaving'); });
+    return changed.length > 0;
+  }
+  const arrangeAll = () => $$('[data-list]', art).forEach(arrange);
+  const started = cookState(id);
+  if (started) showMarks(started.done);
+  else { keepPlace(id, 0); trySave(saveCooking(id)); }
+  arrangeAll();
+  window.scrollTo(0, cookPlaces()[id] || 0);
   const here = location.hash;
   let timer = null;
   const onScroll = () => {
     if (location.hash !== here || !art.isConnected) return;
     const y = Math.round(window.scrollY);
     clearTimeout(timer);
-    timer = setTimeout(() => { if (cookState(id)) keep({ y }); }, 150);
+    timer = setTimeout(() => { if (cookState(id)) keepPlace(id, y); }, 150);
   };
+  const off = onChange(what => {
+    if (what !== 'cooking') return;
+    if (location.hash !== here || !art.isConnected) { leave(); return; }
+    const now = cookState(id);
+    if (now) { if (showMarks(now.done)) arrangeAll(); return; }
+    leave();
+    toast('ההכנה של המתכון הזה הסתיימה במכשיר אחר', 3500);
+    go(back);
+  });
+  function leave() { off(); clearTimeout(timer); window.removeEventListener('scroll', onScroll); }
   window.addEventListener('scroll', onScroll, { passive: true });
-  window.addEventListener('hashchange', () => window.removeEventListener('scroll', onScroll), { once: true });
+  window.addEventListener('hashchange', leave, { once: true });
 }
 
 // ---------- lists of what to prepare ----------
@@ -1282,8 +1311,15 @@ async function newList(entries = [], start = {}, title = 'רשימה חדשה') 
 // Recipes in the middle of cooking that are not in this list, so there is always a way back to them.
 function cookingNowHtml(l = null) {
   const list = cookingNow().filter(r => !l || !l.items.some(x => x.r === r.id));
-  return list.length ? `<h2 class="section-title">בהכנה עכשיו</h2><ul class="names">${list.map(r => `<li><a href="#/r/${esc(r.id)}/cook">${dot(r)}${esc(r.title)}</a></li>`).join('')}</ul>` : '';
+  return list.length ? `<h2 class="section-title">בהכנה עכשיו</h2><ul class="names">${list.map(r => `<li class="with-add"><a href="#/r/${esc(r.id)}/cook">${dot(r)}${esc(r.title)}</a><button data-end-cook="${esc(r.id)}" aria-label="${esc(r.title)}: סיום הכנה" title="סיום הכנה">${ICON.check}</button></li>`).join('')}</ul>` : '';
 }
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-end-cook]');
+  if (!b) return;
+  const saved = trySave(endCooking(b.dataset.endCook));
+  redraw?.();
+  if (await saved) toast('ההכנה הסתיימה');
+});
 
 function renderLists() {
   shell({
@@ -1384,7 +1420,10 @@ function renderList(id, building = false) {
     }
     const x = l.items.find(i => i.id === e.target.closest('[data-line]')?.dataset.line);
     if (!x) return;
-    if (e.target.closest('[data-tick]')) trySave(saveLine(id, x.id, { done: !x.done }));
+    // Marking a recipe as done, or taking it off the list, also ends its cooking.
+    if (e.target.closest('[data-tick]')) {
+      trySave(Promise.all([saveLine(id, x.id, { done: !x.done }), !x.done && x.r ? endCooking(x.r) : null]));
+    }
     if (e.target.closest('[data-note]')) editNote(x);
     if (e.target.closest('[data-more]')) lineMenu(x);
   });
@@ -1406,7 +1445,7 @@ function renderList(id, building = false) {
     const v = await modal({ title: r ? r.title : x.title || x.text, buttons: [
       { label: 'הערה', value: 'note', kind: 'primary' }, { label: 'מחיקה', value: 'off', kind: 'danger' }, { label: 'ביטול', value: null }] });
     if (v === 'note') editNote(x);
-    if (v === 'off' && await trySave(saveLine(id, x.id, null))) toast(r ? 'נמחק מהרשימה. המתכון עצמו נשאר.' : 'נמחק מהרשימה');
+    if (v === 'off' && await trySave(Promise.all([saveLine(id, x.id, null), x.r ? endCooking(x.r) : null]))) toast(r ? 'נמחק מהרשימה. המתכון עצמו נשאר.' : 'נמחק מהרשימה');
   }
   $('#plan-mode').onclick = e => {
     const b = e.target.closest('[data-mode]');
@@ -1455,7 +1494,7 @@ function renderList(id, building = false) {
     const l = list();
     if (!await confirmBox('מחיקת רשימה', `למחוק את הרשימה "${l.name}"? המתכונים עצמם לא יימחקו.`, 'מחיקה', 'danger')) return;
     if (!await confirmBox('האם את/ה בטוח/ה?', 'אי אפשר יהיה לשחזר את הרשימה.', 'כן, למחוק', 'danger')) return;
-    if (await trySave(deleteList(id))) { toast('הרשימה נמחקה'); go('#/lists'); }
+    if (await trySave(Promise.all([deleteList(id), endCooking(l.items.filter(x => x.r).map(x => x.r))]))) { toast('הרשימה נמחקה'); go('#/lists'); }
   };
 }
 
@@ -2121,7 +2160,7 @@ const HELP = [
   ['דפדוף, הכנה ועריכה', `<ul>
     <li>לחיצה על שם מתכון פותחת אותו לקריאה.</li>
     <li><b>התחל הכנה</b> פותח מצב הכנה: המסך לא נכבה, האות גדולה, ואפשר להגדיל או להקטין אותה עם א+ ו־א-. לחיצה על רכיב או על שלב מסמנת אותו ב־V, והוא נעלם מהרשימה. ליד הכותרת כתוב כמה בוצעו. לחיצה על זה מציגה אותם, ואז לחיצה על שורה מבטלת את הסימון, ו"החזרת כל הרכיבים" מבטל את כל סימוני הרכיבים בבת אחת.</li>
-    <li><b>כמה מתכונים במקביל:</b> אפשר לעבור באמצע הכנה למתכון אחר, לרשימה או לכל מסך. הסימונים והמקום בדף נשמרים לכל מתכון בנפרד, במכשיר הזה, עד שלוחצים "סיום הכנה". הכפתור "המשך הכנה" מחזיר בדיוק לאותו מקום.</li>
+    <li><b>כמה מתכונים במקביל:</b> אפשר לעבור באמצע הכנה למתכון אחר, לרשימה או לכל מסך. הסימונים נשמרים לכל מתכון בנפרד, עד שלוחצים "סיום הכנה", והם מופיעים גם בטלפון וגם במחשב. הכפתור "המשך הכנה" מחזיר למקום שבו עצרתם באותו מכשיר.</li>
     <li><b>עריכה</b> מאפשרת לשנות כל חלק במתכון. השינויים נשמרים רק בלחיצה על "שמירה".</li>
     <li>בעריכה אפשר למלא גם זמני הכנה, רמת קושי (כמה קל להצליח), רמת מאמץ (כמה צריך להשקיע), איך מגישים, ו"צריך עוד" (כלים וציוד). כל אלה לא חובה, ומה שריק לא מוצג.</li>
     <li>אפשר לשמור כמה קישורים, כל אחד עם שם, למשל "מתכון" ו"סרטון".</li></ul>`],
@@ -2133,7 +2172,8 @@ const HELP = [
   ['רשימות הכנה', `<p>מתכננים אירוע? מרכזים ברשימה את כל מה שרוצים להכין, ומסמנים V על מה שכבר בוצע.</p><ul>
     <li><b>יצירה:</b> "רשימות הכנה" במסך הפתיחה, ואז "רשימה חדשה". נותנים שם, ואם רוצים גם תאריך.</li>
     <li><b>שני מצבים:</b> "הכנה" לעבודה ו"עריכה" לבניית הרשימה. עוברים ביניהם במתג שלמעלה.</li>
-    <li><b>במצב הכנה:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. החץ חזרה, גם מתוך ההכנה של המתכון, מחזיר לרשימה, ואפשר לעבור למתכון אחר. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום.</li>
+    <li><b>במצב הכנה:</b> לחיצה על הריבוע מסמנת V, ולחיצה על השם פותחת את המתכון. החץ חזרה, גם מתוך ההכנה של המתכון, מחזיר לרשימה, ואפשר לעבור למתכון אחר. מתכון שנמצאים באמצע ההכנה שלו מסומן "בהכנה", ונפתח באותו מקום. סימון V, וגם מחיקה מהרשימה, מסיימים את ההכנה שלו.</li>
+    <li><b>בהכנה עכשיו:</b> מתכונים שבאמצע הכנה ואינם ברשימה. ה־V שלידם מסיים את ההכנה.</li>
     <li><b>במצב עריכה:</b> "הוספת מתכונים" מאפשר לסמן כמה יחד, ואפשר גם להקליד בתיבה ולבחור מהמתכונים שמופיעים מתחתיה. הכפתור "הוספה" מוסיף את מה שהוקלד כשורה חופשית. גוררים את הידית ⠿ כדי לסדר, ולוחצים על שם כדי להוסיף הערה (למשל "להכין בערב") או למחוק.</li>
     <li><b>מחוץ לרשימה:</b> ה־+ שליד כל מתכון במסך הפתיחה ובתוצאות החיפוש, והכפתור "הוספה לרשימה" בתוך מתכון.</li>
     <li><b>האייקון של הרשימה</b> בראש כל מסך מוביל ישר לרשימה האחרונה שפתחתם.</li>
@@ -2400,6 +2440,7 @@ onChange(what => {
     if (location.hash === '#/settings') renderSettings();
   }
   if (what === 'profile' && location.hash === '#/settings' && document.activeElement?.id !== 'my-name') renderSettings();
+  if (what === 'recipes' || what === 'lists' || what === 'cooking') moveOldCooking();
   if (what === 'recipes' || what === 'settings' || what === 'error') {
     const h = location.hash || '#/';
     if (h === '#/' || h === '#') drawHomeList();
@@ -2408,7 +2449,8 @@ onChange(what => {
       if (state.recipes.has(id)) renderRecipe(id);
     }
   }
-  if (redraw && ['recipes', 'lists', 'settings'].includes(what)) redraw();
+  if (what === 'cooking') { const b = $('[data-start-cook]'); if (b) b.textContent = cookLabel(b.dataset.startCook); }
+  if (redraw && ['recipes', 'lists', 'settings', 'cooking'].includes(what)) redraw();
   if (what === 'allowed' && location.hash === '#/users') renderUsers();
   if (what === 'inbox') {
     if (location.hash === '#/inbox') renderInbox();

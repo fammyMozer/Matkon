@@ -73,6 +73,8 @@ export const state = {
   recipes: new Map(),  // id -> recipe
   lists: new Map(),    // id -> {id, name, date, created, items: [{id, r, title, text, done, pos}]}
   listsReady: false,
+  cooking: new Map(),  // recipe id -> {at, done: {line key: its words}}, or null when it was finished
+  cookingReady: false,
   settings: blankSettings(),
   glossary: buildGlossary(),
   allowed: [],         // [{email, role, name}] for admins
@@ -127,6 +129,8 @@ export function watchAuth(cb) {
     state.recipes = new Map();
     state.lists = new Map();
     state.listsReady = false;
+    state.cooking = new Map();
+    state.cookingReady = false;
     state.settings = blankSettings();
     state.glossary = buildGlossary();
     state.settingsReady = false;
@@ -158,6 +162,7 @@ export const isAdmin = () => state.role === 'owner' || state.role === 'admin';
 
 function userCol(name) { return collection(db, 'users', state.user.uid, name); }
 function listsRef() { return doc(db, 'users', state.user.uid, 'meta', 'lists'); }
+function cookingRef() { return doc(db, 'users', state.user.uid, 'meta', 'cooking'); }
 function settingsRef() { return doc(db, 'users', state.user.uid, 'meta', 'settings'); }
 
 function startData() {
@@ -211,6 +216,14 @@ function startData() {
     state.listsReady = true;
     emit('lists');
   }, err => console.error(err)));
+
+  unsubs.push(onSnapshot(cookingRef(), snap => {
+    state.cooking = new Map(Object.entries((snap.exists() && snap.data().recipes) || {}).map(([id, c]) => [id, c && {
+      at: c.at || 0, done: Object.fromEntries(Object.entries(c.done || {}).filter(([, words]) => words !== null))
+    }]));
+    state.cookingReady = true;
+    emit('cooking');
+  }, err => { console.error(err); state.cookingReady = true; emit('cooking'); }));
 
   unsubs.push(onSnapshot(doc(db, 'app', 'owner'), snap => {
     state.ownerName = snap.exists() ? snap.data().name || '' : '';
@@ -307,6 +320,31 @@ const listsData = () => Object.fromEntries([...state.lists.values()].sort((a, b)
   name: l.name, date: l.date, created: l.created,
   items: Object.fromEntries(l.items.map(({ id, r, title, text, note, done, pos }) => [id, { ...(r ? { r, title } : { text }), ...(note ? { note } : {}), done, pos }]))
 }]));
+
+// ---------- recipes in the middle of cooking ----------
+
+// All of them are in one document. Every mark is written by itself, so marks made on two devices
+// at the same time are all kept. The screen does not wait for the cloud: the change is seen at once.
+const writeCooking = recipes => settle(setDoc(cookingRef(), { recipes }, { merge: true }));
+export const cookState = id => state.cooking.get(id) || null;
+export const cookingNow = () => [...state.cooking].filter(([id, c]) => c && state.recipes.has(id))
+  .sort((a, b) => b[1].at - a[1].at).map(([id]) => state.recipes.get(id));
+// done: all the marked lines. Only what changed is written.
+export async function saveCooking(id, done = {}) {
+  const now = cookState(id), was = now?.done || {}, patch = {};
+  Object.keys(was).forEach(k => { if (!(k in done)) patch[k] = null; });
+  Object.keys(done).forEach(k => { if (was[k] !== done[k]) patch[k] = done[k]; });
+  if (now && !Object.keys(patch).length) return;
+  const at = Date.now();
+  state.cooking.set(id, { at, done });
+  await writeCooking({ [id]: { at, done: patch } });
+}
+export async function endCooking(ids) {
+  const on = [ids].flat().filter(cookState);
+  if (!on.length) return;
+  on.forEach(id => state.cooking.set(id, null));
+  await writeCooking(Object.fromEntries(on.map(id => [id, null])));
+}
 
 // ---------- shared recipes ----------
 
